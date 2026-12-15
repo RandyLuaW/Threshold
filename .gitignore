@@ -1,0 +1,34 @@
+# Build outputs
+build/
+build_*/
+out/
+dist/
+release/
+*.dll
+*.exe
+*.pdb
+*.lib
+*.exp
+*.ilk
+*.obj
+*.zip
+*.7z
+*.sha256
+
+# IDE / OS
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+CMakeUserPresets.json
+.DS_Store
+Thumbs.db
+
+# Local state / diagnostics / backups
+*.log
+*.bak
+.env
+.env.*
+.audit/
+_release/

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<fomod>
+  <Name>Threshold</Name>
+  <Author>RandyLua</Author>
+  <Version>0.0.1</Version>
+  <Description>Live doorways and background cell preloading for Skyrim SE 1.5.97. Requires LoadingFlow 1.4.0+ (Companion API v1). Optional in-game menu via SKSE Menu Framework 3.</Description>
+</fomod>

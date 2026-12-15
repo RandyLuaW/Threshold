@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<config xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://qconsulting.ca/fo3/ModConfig5.0.xsd">
+  <moduleName>Threshold 0.0.1 - Skyrim SE 1.5.97</moduleName>
+  <requiredInstallFiles>
+    <folder source="core" destination="SKSE\Plugins" priority="0"/>
+    <folder source="licenses" destination="licenses" priority="0"/>
+    <file source="readme\Threshold-README.txt" destination="Threshold-README.txt" priority="0"/>
+  </requiredInstallFiles>
+  <installSteps order="Explicit">
+    <installStep name="Menu language / 菜单语言">
+      <optionalFileGroups order="Explicit">
+        <group name="English is built in / 默认内置英文" type="SelectAny">
+          <plugins order="Explicit">
+            <plugin name="Simplified Chinese / 简体中文">
+              <description>Installs SKSE\Plugins\Threshold_Lang.ini for the optional SKSE Menu Framework 3 panel (Threshold / Settings). Leave unchecked for English. Requires LoadingFlow 1.4.0+ (Companion API v1) installed separately.&#10;勾选后安装可选的简体中文菜单翻译（在 SKSE Menu Framework 3 中打开 Threshold → 设置）。需另行安装支持 Companion API v1 的 LoadingFlow 1.4.0+。</description>
+              <conditionFlags>
+                <flag name="thresholdZh">On</flag>
+              </conditionFlags>
+              <typeDescriptor>
+                <type name="Optional"/>
+              </typeDescriptor>
+            </plugin>
+          </plugins>
+        </group>
+      </optionalFileGroups>
+    </installStep>
+  </installSteps>
+  <conditionalFileInstalls>
+    <patterns>
+      <pattern>
+        <dependencies>
+          <flagDependency flag="thresholdZh" value="On"/>
+        </dependencies>
+        <files>
+          <folder source="lang_zh" destination="SKSE\Plugins" priority="0"/>
+        </files>
+      </pattern>
+    </patterns>
+  </conditionalFileInstalls>
+</config>

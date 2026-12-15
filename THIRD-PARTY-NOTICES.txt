@@ -1,0 +1,51 @@
+THIRD-PARTY NOTICES — Threshold
+
+This project builds against the following third-party components. Their licenses
+remain in full effect and are unaffected by this repository's own LICENSE.
+
+1. CommonLibSSE-NG
+   https://github.com/CharmedBaryon/CommonLibSSE-NG
+   MIT License — Copyright (c) 2018 Ryan-rsm-McKenzie and contributors.
+   Statically linked into the shipped DLL. Full license text is bundled in
+   release archives under licenses/Threshold/CommonLibSSE-NG.txt.
+
+2. spdlog
+   https://github.com/gabime/spdlog
+   MIT License — Copyright (c) 2016 Gabi Melman.
+   Used for structured logging. Full license text is bundled in release
+   archives under licenses/Threshold/spdlog.txt.
+
+3. {fmt}
+   https://github.com/fmtlib/fmt
+   MIT License — Copyright (c) 2012 - present, Victor Zverovich.
+   Bundled via spdlog. Full license text is bundled in release archives under
+   licenses/Threshold/fmt.txt.
+
+4. rapidcsv
+   https://github.com/d99kris/rapidcsv
+   BSD 3-Clause License — Copyright (c) 2017, Kristofer Berggren.
+   Header-only CSV parser via CommonLibSSE-NG toolchain. Full license text is
+   bundled in release archives under licenses/Threshold/rapidcsv.txt.
+
+5. SKSE64 (Skyrim Script Extender) public plugin API
+   https://skse.silverlock.org/
+   Built against SKSE public interfaces via CommonLibSSE-NG. SKSE itself is not
+   redistributed here and must be installed separately by the user.
+
+6. Address Library for SKSE Plugins
+   Address lookups are performed at runtime via CommonLibSSE-NG. No Bethesda
+   code, assets, or Address Library database files are redistributed here.
+
+7. LoadingFlow Companion API v1 (include/LoadingFlowApi.h)
+   https://github.com/RandyLuaW/LoadingFlow
+   C ABI header authored by RandyLua defining the runtime bridge exported by
+   LoadingFlow.dll (1.4.0+). LoadingFlow.dll is not bundled and must be
+   installed separately.
+
+8. SKSE Menu Framework 3 (optional runtime integration)
+   https://github.com/QTR-Modding/SKSE-Menu-Framework-3
+   Threshold does NOT vendor, include, or link SKSE Menu Framework 3 headers or
+   libraries. When SKSEMenuFramework.dll is already loaded in the game process,
+   Threshold resolves 18 public C exports dynamically at runtime via
+   GetModuleHandleW / GetProcAddress to register its optional settings page.
+   Without it, Threshold runs in INI-only mode.

@@ -1,0 +1,19 @@
+Threshold
+Copyright (c) 2026 RandyLua (GitHub: @RandyLuaW). All rights reserved.
+
+This product is source-available software, NOT open-source or free software.
+It is published for reading and security auditing only under the terms of the
+LICENSE file in this repository. Modification, derivative works, redistribution,
+and commercial use are not granted without prior written permission.
+
+Official repository:
+    https://github.com/RandyLuaW/Threshold
+
+Third-party components and their licenses are listed in THIRD-PARTY-NOTICES.txt.
+Threshold resolves optional SKSE Menu Framework 3 exports dynamically at runtime
+and does not include or statically link any GPL-3.0 code.
+
+This software is a companion plugin for The Elder Scrolls V: Skyrim Special
+Edition (1.5.97) and requires SKSE64 and LoadingFlow 1.4.0+ (Companion API v1).
+It is not affiliated with, endorsed by, or sponsored by Bethesda Softworks,
+ZeniMax Media, the SKSE team, or any mod hosting site.
