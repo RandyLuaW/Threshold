@@ -18,6 +18,7 @@ namespace Portal::NativeRenderLite
 		RE::NiAVObject*    distantRoot = nullptr;
 		RE::NiPoint3       distantPoint{}, distantNormal{};
 		bool               isExterior = false;
+		std::uint32_t      weatherView = 0;
 		RE::NiMatrix3      toSourceRotate{};            // rotates destination/exterior vectors into host space
 		RE::NiPoint3       toSourceTranslate{};         // translates rotated destination/exterior positions into host space
 		RE::TESWorldSpace* worldSpace = nullptr;
@@ -26,6 +27,11 @@ namespace Portal::NativeRenderLite
 	void               InstallPreD3DHooks();
 	[[nodiscard]] bool InstallHooks();
 	[[nodiscard]] bool Ready() noexcept;
+
+	[[nodiscard]] bool InteriorMaskActive(const RE::NiAVObject* root) noexcept;
+
+	[[nodiscard]] bool InteriorActorInDoor(const RE::NiAVObject* root, const RE::NiCamera* camera,
+		const RE::NiBound& bound) noexcept;
 
 	void SetDoor(const DoorwayMaskSpec& a_spec);
 	void ClearDoor();

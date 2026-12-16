@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <config xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://qconsulting.ca/fo3/ModConfig5.0.xsd">
-  <moduleName>Threshold 0.0.2</moduleName>
+  <moduleName>Threshold 0.0.3</moduleName>
   <requiredInstallFiles>
     <file source="core/SKSE/Plugins/Threshold.ini" destination="SKSE\Plugins\Threshold.ini" priority="0" />
     <file source="readme/Threshold-README.txt" destination="Threshold-README.txt" priority="0" />
@@ -12,7 +12,7 @@
         <group name="Which build does your game need?" type="SelectExactlyOne">
           <plugins order="Explicit">
             <plugin name="Skyrim SE 1.5.97 and AE 1.6.x">
-              <description>Use this unless you are on AE 1.7.x. Built against the unpatched CommonLibSSE-NG baseline (Address Library format 1 &amp; 2). Core SE 1.5.97 behavior is verified on the 0.0.1/R23 baseline; AE 1.6.x support is experimental and NOT verified in game. Requires LoadingFlow 1.4.0+ (Companion API v1).</description>
+              <description>Use this unless you are on AE 1.7.x. Built against the unpatched CommonLibSSE-NG baseline (Address Library format 1 &amp; 2). Verified in game on Skyrim SE 1.5.97; AE 1.6.x support is experimental and NOT verified in game. Requires LoadingFlow 1.4.0+ (Companion API v1).</description>
               <conditionFlags>
                 <flag name="runtimeStable">On</flag>
               </conditionFlags>

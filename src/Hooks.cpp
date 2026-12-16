@@ -75,32 +75,18 @@ namespace Portal::Hooks
 
 	std::string ModuleOf(std::uintptr_t a_address)
 	{
-		for (int hop = 0; hop < 4; ++hop) {
-			HMODULE module = nullptr;
-			if (::GetModuleHandleExW(
-					GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-					reinterpret_cast<LPCWSTR>(a_address),
-					&module) &&
-				module) {
-				wchar_t path[MAX_PATH]{};
-				if (::GetModuleFileNameW(module, path, MAX_PATH) > 0) {
-					return std::filesystem::path(path).filename().string();
-				}
-			}
-			const auto* code = reinterpret_cast<const std::uint8_t*>(a_address);
-			if (code[0] == 0xFF && code[1] == 0x25) {
-				std::int32_t disp = 0;
-				std::memcpy(&disp, code + 2, sizeof(disp));
-				a_address = *reinterpret_cast<const std::uintptr_t*>(a_address + 6 + disp);
-			} else if (code[0] == 0xE9) {
-				std::int32_t rel = 0;
-				std::memcpy(&rel, code + 1, sizeof(rel));
-				a_address = a_address + 5 + rel;
-			} else {
-				break;
-			}
-		}
-		return "external-stub";
+		const auto modulePath = [](std::uintptr_t location) -> std::string {
+			MEMORY_BASIC_INFORMATION info{};
+			if (!location || !::VirtualQuery(reinterpret_cast<LPCVOID>(location), &info, sizeof(info)) ||
+				info.Type != MEM_IMAGE || !info.AllocationBase) return {};
+			std::array<wchar_t, MAX_PATH> file{};
+			const auto size = ::GetModuleFileNameW(static_cast<HMODULE>(info.AllocationBase), file.data(), MAX_PATH);
+			if (!size || size >= file.size()) return {};
+			return std::filesystem::path(file.data()).filename().string();
+		};
+		auto result = modulePath(a_address);
+		if (result.empty() && a_address) result = modulePath(FollowJumps(a_address));
+		return result.empty() ? "external-stub" : result;
 	}
 
 	bool InGameText(std::uintptr_t a_address)

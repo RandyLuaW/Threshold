@@ -1,8 +1,8 @@
 cmake_minimum_required(VERSION 3.21)
 
 project(Threshold
-    VERSION 0.0.2
-    LANGUAGES CXX
+    VERSION 0.0.3
+    LANGUAGES CXX ASM_MASM
 )
 
 set(CMAKE_CXX_STANDARD 23)
@@ -15,7 +15,15 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 find_package(CommonLibSSE CONFIG REQUIRED)
 find_package(Threads REQUIRED)
 
+# Build the x64 entry once. CommonLibSSE exports MSVC-only options that
+# must not be forwarded to MASM.
+add_library(CellRetention OBJECT src/CellRetention.asm)
+
 add_library(${PROJECT_NAME} SHARED
+    src/SkyPass.h
+    src/DoorClip.h
+    src/DoorClip.cpp
+    $<TARGET_OBJECTS:CellRetention>
     src/Config.h
     src/Config.cpp
     src/MenuSettings.h
@@ -28,6 +36,7 @@ add_library(${PROJECT_NAME} SHARED
     src/Hooks.cpp
     src/LoadingFlowBridge.h
     src/LoadingFlowBridge.cpp
+    src/LightBudget.h
     src/LightScene.h
     src/LightScene.cpp
     src/MotionProbe.h
@@ -40,6 +49,10 @@ add_library(${PROJECT_NAME} SHARED
     src/AttachmentTrace.h
     src/BorrowedRecovery.h
     src/Drawbridge.h
+    src/FeatureData.h
+    src/WeatherPolicy.h
+    src/WeatherPreview.h
+    src/WeatherPreview.cpp
     src/NativeRenderLite.h
     src/NativeRenderLite.cpp
     src/RemoteCellLite.h
@@ -53,6 +66,7 @@ add_library(${PROJECT_NAME} SHARED
     src/GateRecovery.h
     src/GateFallback.h
     src/GatePreview.h
+    src/InteriorActors.h
     src/GateVisibility.h
     src/GateDistance.h
     src/GateDistance.cpp
@@ -66,7 +80,7 @@ target_include_directories(${PROJECT_NAME} PRIVATE
 )
 
 target_compile_definitions(${PROJECT_NAME} PRIVATE
-    THRESHOLD_VERSION_STR="0.0.2"
+    THRESHOLD_VERSION_STR="0.0.3"
     WIN32_LEAN_AND_MEAN
     NOMINMAX
 )
@@ -76,18 +90,16 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
     Threads::Threads
     d3d11
     dxguid
+    version
 )
 
 if (MSVC)
     target_compile_options(${PROJECT_NAME} PRIVATE
-        /W4
-        /permissive-
-        /utf-8
-        /experimental:deterministic
+        "$<$<COMPILE_LANGUAGE:CXX>:/W4;/permissive-;/utf-8;/experimental:deterministic>"
     )
-    target_compile_options(${PROJECT_NAME} PRIVATE "/pathmap:${CMAKE_SOURCE_DIR}=S:/proj")
+    target_compile_options(${PROJECT_NAME} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/pathmap:${CMAKE_SOURCE_DIR}=S:/proj>")
     if (CLIBSSE_SRC)
-        target_compile_options(${PROJECT_NAME} PRIVATE "/pathmap:${CLIBSSE_SRC}=S:/clib")
+        target_compile_options(${PROJECT_NAME} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/pathmap:${CLIBSSE_SRC}=S:/clib>")
     endif ()
 
     set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT "ProgramDatabase")
@@ -114,3 +126,9 @@ target_link_libraries(PortalMenuTest PRIVATE spdlog::spdlog)
 if (MSVC)
     target_compile_options(PortalMenuTest PRIVATE /utf-8 /W4 /permissive-)
 endif ()
+
+add_executable(ThresholdRenderTest EXCLUDE_FROM_ALL tests/ThresholdRenderTest.cpp src/DoorClip.cpp $<TARGET_OBJECTS:CellRetention>)
+target_include_directories(ThresholdRenderTest PRIVATE src)
+target_compile_definitions(ThresholdRenderTest PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_link_libraries(ThresholdRenderTest PRIVATE d3d11 d3dcompiler dxguid version)
+target_compile_options(ThresholdRenderTest PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/utf-8;/W4;/permissive->")

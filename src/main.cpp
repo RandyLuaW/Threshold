@@ -6,6 +6,7 @@
 #include "RemoteCellLite.h"
 #include "Scanner.h"
 #include "SeamlessTravel.h"
+#include "WeatherPreview.h"
 
 #include <RE/Skyrim.h>
 #include <SKSE/SKSE.h>
@@ -62,6 +63,7 @@ namespace
 				RegisterPortalMenu();
 				return;
 			}
+			Portal::WeatherPreview::Initialize();
 			SKSE::AllocTrampoline(2048);
 			if (!Portal::RemoteCellLite::InstallHooks() ||
 				!Portal::SeamlessTravel::InstallHooks() ||
@@ -97,7 +99,7 @@ namespace
 }
 
 SKSEPluginInfo(
-	.Version = REL::Version{ 0, 0, 2, 0 },
+	.Version = REL::Version{ 0, 0, 3, 0 },
 	.Name = "Threshold"sv,
 	.Author = "RandyLua"sv,
 	.SupportEmail = ""sv,

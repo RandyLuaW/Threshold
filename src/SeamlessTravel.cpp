@@ -3,10 +3,12 @@
 #include "Config.h"
 #include "DoorGeometry.h"
 #include "Hooks.h"
+#include "LightScene.h"
 #include "LoadingFlowBridge.h"
 #include "MotionProbe.h"
 #include "NativeRenderLite.h"
 #include "RemoteCellLite.h"
+#include "WeatherPreview.h"
 
 #include <SKSE/SKSE.h>
 
@@ -20,7 +22,7 @@
 #include <cstring>
 #include <filesystem>
 #include <optional>
-#include <unordered_set>
+#include <tuple>
 #include <vector>
 
 namespace logger = SKSE::log;
@@ -41,6 +43,7 @@ namespace Portal::SeamlessTravel
 			float             arrivalYaw = 0.0f;
 			Clock::time_point requestedAt{};
 			RE::FormID        cityDestination = 0;
+			std::uint32_t     weatherView = 0;
 		};
 
 		struct LastCutInfo
@@ -89,21 +92,6 @@ namespace Portal::SeamlessTravel
 			return reinterpret_cast<RE::PLAYER_TARGET_LOC*>(reinterpret_cast<std::uintptr_t>(a_player) + off);
 		}
 
-		[[nodiscard]] RE::BSTArray<RE::NiPointer<RE::BSLight>>& ActiveShadowLights(RE::ShadowSceneNode::RUNTIME_DATA& a_data)
-		{
-			return reinterpret_cast<RE::BSTArray<RE::NiPointer<RE::BSLight>>&>(a_data.unk148);
-		}
-
-		[[nodiscard]] RE::BSTArray<RE::NiPointer<RE::BSLight>>& LightQueueAdd(RE::ShadowSceneNode::RUNTIME_DATA& a_data)
-		{
-			return reinterpret_cast<RE::BSTArray<RE::NiPointer<RE::BSLight>>&>(a_data.unk160);
-		}
-
-		[[nodiscard]] RE::BSTArray<RE::NiPointer<RE::BSLight>>& LightQueueRemove(RE::ShadowSceneNode::RUNTIME_DATA& a_data)
-		{
-			return reinterpret_cast<RE::BSTArray<RE::NiPointer<RE::BSLight>>&>(a_data.unk178);
-		}
-
 		[[nodiscard]] std::pair<std::uintptr_t, std::uintptr_t> ModuleImageRange(const wchar_t* a_dllName) noexcept
 		{
 			HMODULE mod = a_dllName ? ::GetModuleHandleW(a_dllName) : nullptr;
@@ -133,24 +121,22 @@ namespace Portal::SeamlessTravel
 				return 0;
 			}
 
-			const RE::MenuOpenCloseEvent opened{ RE::LoadingMenu::MENU_NAME, true };
-			const RE::MenuOpenCloseEvent closed{ RE::LoadingMenu::MENU_NAME, false };
-			RE::BSSpinLockGuard          locker(source->lock);
-			std::vector<RE::BSTEventSink<RE::MenuOpenCloseEvent>*> targets;
-			targets.reserve(8);
-			for (auto* sink : source->sinks) {
-				const auto vtable = sink ? *reinterpret_cast<const std::uintptr_t*>(sink) : 0;
-				if (vtable >= a_range.first && vtable < a_range.second) {
-					targets.push_back(sink);
-				}
-			}
-			for (auto* sink : targets) {
-				if (a_open) {
-					sink->ProcessEvent(&opened, source);
-				}
-				if (a_close) {
-					sink->ProcessEvent(&closed, source);
-				}
+			using Event = RE::MenuOpenCloseEvent;
+			const auto send = [source](RE::BSTEventSink<Event>* target, bool show) {
+				const Event notification{ RE::LoadingMenu::MENU_NAME, show };
+				target->ProcessEvent(&notification, source);
+			};
+			const auto belongs = [a_range](const RE::BSTEventSink<Event>* sink) {
+				if (!sink) return false;
+				const auto table = *reinterpret_cast<const std::uintptr_t*>(sink);
+				return table >= a_range.first && table < a_range.second;
+			};
+			RE::BSSpinLockGuard guard(source->lock);
+			std::vector<RE::BSTEventSink<Event>*> targets;
+			std::ranges::copy_if(source->sinks, std::back_inserter(targets), belongs);
+			for (auto* target : targets) {
+				if (a_open) send(target, true);
+				if (a_close) send(target, false);
 			}
 			return static_cast<int>(targets.size());
 		}
@@ -231,46 +217,38 @@ namespace Portal::SeamlessTravel
 			static inline REL::Relocation<decltype(Thunk)> func;
 		};
 
-		struct WaitForLoadsHook
+		enum class WaitSite { Travel, FirstGrid, SecondGrid };
+
+		template <WaitSite Site>
+		struct LoadBarrier
 		{
-			static std::uint64_t Thunk(void* a_taskPool, std::uint32_t a_level)
+			static inline REL::Relocation<std::uint64_t (*)(void*, std::uint32_t)> func;
+
+			static std::uint64_t Thunk(void* pool, std::uint32_t level)
 			{
-				// M4h: Only skip ProcessTeleport's WaitForLoads(level=5) when we actually handed over
-				// pre-attached destination cell(s). On cold exterior cuts (saveGridOk=false, 0 cells
-				// handed over), let the engine finish loading all 25 grid cells + persistentCell cleanly.
-				if (g_seamlessTeleport && g_cutHadHandover && Config::Get().skipWaitForLoads) {
-					return 0;
+				if (g_seamlessTeleport && Config::Get().skipWaitForLoads) {
+					if constexpr (Site == WaitSite::Travel) {
+						if (g_cutHadHandover) return 0;
+					} else {
+						if (!RemoteCellLite::HandedExterior().empty()) return 0;
+					}
 				}
-				return func(a_taskPool, a_level);
+				return func(pool, level);
 			}
-			static inline REL::Relocation<decltype(Thunk)> func;
 		};
 
-		// R9-Phase 1: TES::SetCurrentCell (exterior, SE 13172+0x402/+0x437 / AE 13317+0x4A0/+0x4D5) waits on the
-		// task pool twice on cold exits from an interior; skip when our 3x3 exterior cells are handed over attached.
+		using WaitForLoadsHook = LoadBarrier<WaitSite::Travel>;
 		template <int Tag>
-		struct GridLoadWaitHook
-		{
-			static std::uint64_t Thunk(void* a_taskPool, std::uint32_t a_level)
-			{
-				if (g_seamlessTeleport && Config::Get().skipWaitForLoads && !RemoteCellLite::HandedExterior().empty()) {
-					return 0;
-				}
-				return func(a_taskPool, a_level);
-			}
-			static inline REL::Relocation<decltype(Thunk)> func;
-		};
+		using GridLoadWaitHook = LoadBarrier<Tag == 0 ? WaitSite::FirstGrid : WaitSite::SecondGrid>;
 
 		struct PathingWaitHook
 		{
-			static void Thunk(void* a_pathing)
+			static inline REL::Relocation<void (*)(void*)> func;
+			static void Thunk(void* pathing)
 			{
-				if (g_seamlessTeleport && g_cutHadHandover && Config::Get().skipPathingWait) {
-					return;
-				}
-				func(a_pathing);
+				const bool transferred = g_seamlessTeleport && g_cutHadHandover;
+				if (!transferred || !Config::Get().skipPathingWait) func(pathing);
 			}
-			static inline REL::Relocation<decltype(Thunk)> func;
 		};
 
 		struct CloseLoadScreenHook
@@ -297,104 +275,31 @@ namespace Portal::SeamlessTravel
 			static inline REL::Relocation<decltype(Thunk)> func;
 		};
 
-		template <class F>
-		void UpdateLightsSpread(RE::ShadowSceneNode* a_scene, void* a_arg, F&& a_update)
+		template <bool DuringTravel>
+		struct SceneUpdate
 		{
-			const bool world = a_scene && (a_scene == RE::BSShaderManager::State::GetSingleton().shadowSceneNode[0]);
-			if (!Config::Get().spreadLights || g_spreadFrames <= 0 || !world) {
-				a_update(a_scene, a_arg);
-				return;
-			}
-			constexpr std::size_t                   kLightsPerUpdate = 32;
-			auto&                                   data = a_scene->GetRuntimeData();
-			std::vector<RE::NiPointer<RE::BSLight>> held;
-			std::unordered_set<const RE::BSLight*>  removing;
+			static inline REL::Relocation<LightScene::Update> func;
+
+			static void Thunk(LightScene::Scene* node, void* payload)
 			{
-				RE::BSSpinLockGuard locker(data.unk1A8);
-				auto&               queue = LightQueueAdd(data);
-				auto&               shadowLights = ActiveShadowLights(data);
-				{
-					RE::BSTArray<RE::NiPointer<RE::BSLight>> fresh;
-					for (auto& light : queue) {
-						const auto same = [&](const auto& a_active) {
-							return a_active && light && a_active->light == light->light;
-						};
-						if (const auto active = std::ranges::find_if(data.activeLights, same); active != data.activeLights.end()) {
-							// Keep dynamic light flag synced (BSLight::dynamic @ +0x46).
-							if (*active && light) {
-								(*active)->unk046 = light->unk046;
-							}
-						} else if (std::ranges::none_of(shadowLights, same)) {
-							fresh.push_back(light);
-						}
-					}
-					queue = std::move(fresh);
+				if constexpr (DuringTravel) {
+					if (g_seamlessTeleport && g_cutHadHandover) g_spreadFrames = 30;
 				}
-
-				if (queue.size() > kLightsPerUpdate) {
-					auto*      player = RE::PlayerCharacter::GetSingleton();
-					const auto at = player ? player->GetPosition() : RE::NiPoint3{};
-					std::vector<RE::NiPointer<RE::BSLight>> all;
-					std::unordered_set<const RE::NiLight*>  seenNi;
-					for (auto& light : queue) {
-						if (!light || !light->light || seenNi.insert(light->light.get()).second) {
-							all.push_back(light);
-						}
-					}
-					std::ranges::stable_sort(all, {}, [&](const RE::NiPointer<RE::BSLight>& a_l) {
-						return (a_l && a_l->light) ? a_l->light->world.translate.GetSquaredDistance(at) : 0.0f;
-					});
-					queue.clear();
-					for (std::size_t i = 0; i < all.size(); ++i) {
-						if (i < kLightsPerUpdate) {
-							queue.push_back(all[i]);
-						} else {
-							held.push_back(all[i]);
-						}
-					}
+				const bool scheduled = g_spreadFrames > 0 && node &&
+					RE::BSShaderManager::State::GetSingleton().shadowSceneNode[0] == node;
+				if (scheduled && Config::Get().spreadLights) {
+					LightScene::ProcessBatch(node, payload, func.get());
+				} else {
+					func(node, payload);
 				}
-				for (auto& r : LightQueueRemove(data)) {
-					removing.insert(r.get());
+				if constexpr (!DuringTravel) {
+					if (scheduled && g_spreadFrames > 0) --g_spreadFrames;
 				}
 			}
-
-			a_update(a_scene, a_arg);
-
-			if (!held.empty()) {
-				RE::BSSpinLockGuard locker(data.unk1A8);
-				auto&               queue = LightQueueAdd(data);
-				for (auto& light : held) {
-					if (light && !removing.contains(light.get())) {
-						queue.push_back(light);
-					}
-				}
-			}
-		}
-
-		struct TeleportLightsHook
-		{
-			static void Thunk(RE::ShadowSceneNode* a_scene, void* a_arg)
-			{
-				if (g_seamlessTeleport && g_cutHadHandover) {
-					g_spreadFrames = 30;
-				}
-				UpdateLightsSpread(a_scene, a_arg, [](RE::ShadowSceneNode* a_s, void* a_a) { func(a_s, a_a); });
-			}
-			static inline REL::Relocation<decltype(Thunk)> func;
 		};
 
-		struct FrameLightsHook
-		{
-			static void Thunk(RE::ShadowSceneNode* a_scene, void* a_arg)
-			{
-				const bool world = a_scene && (a_scene == RE::BSShaderManager::State::GetSingleton().shadowSceneNode[0]);
-				UpdateLightsSpread(a_scene, a_arg, [](RE::ShadowSceneNode* a_s, void* a_a) { func(a_s, a_a); });
-				if (world && g_spreadFrames > 0) {
-					--g_spreadFrames;
-				}
-			}
-			static inline REL::Relocation<decltype(Thunk)> func;
-		};
+		using TeleportLightsHook = SceneUpdate<true>;
+		using FrameLightsHook = SceneUpdate<false>;
 
 		void ClearTeleportFade()
 		{
@@ -464,6 +369,7 @@ namespace Portal::SeamlessTravel
 
 		void Begin(const PendingTrip& a_trip)
 		{
+			WeatherPreview::Cancel();
 			g_beginAt = Clock::now();
 			auto* player = RE::PlayerCharacter::GetSingleton();
 			auto* door = RE::TESForm::LookupByID<RE::TESObjectREFR>(a_trip.doorID);
@@ -506,10 +412,16 @@ namespace Portal::SeamlessTravel
 			g_cutHadHandover = RemoteCellLite::HasHandedDestination();
 			*SkipLoadScreenPtr() = true;
 
-			REL::Relocation<void (*)(RE::TESObjectDOOR*, RE::RefHandle*)> teleportThroughDoor{ REL::RelocationID(17523, 17924) };
-			RE::RefHandle                                                 handle = door->GetHandle().native_handle();
-			auto*                                                         queued = QueuedTargetLoc(player);
-			teleportThroughDoor(doorBase, &handle);
+			// The engine writes the target location in place. Take the address
+			// before requesting travel so validation reads the same slot.
+			const auto queueDoor = [player](RE::TESObjectDOOR* base, RE::RefHandle source) {
+				using Request = void (*)(RE::TESObjectDOOR*, RE::RefHandle*);
+				static REL::Relocation<Request> travel{ REL::RelocationID(17523, 17924) };
+				auto* destination = QueuedTargetLoc(player);
+				travel(base, &source);
+				return destination;
+			};
+			auto* queued = queueDoor(doorBase, door->GetHandle().native_handle());
 
 			if (!queued || !queued->isValid) {
 				FallbackToLoadingFlow(a_trip.doorID, "teleportThroughDoor did not mark queuedTargetLoc valid");
@@ -546,37 +458,35 @@ namespace Portal::SeamlessTravel
 				const bool ours = g_activeCross;
 				g_seamlessTeleport = ours;
 
-				struct CameraPose
-				{
-					RE::NiPoint3 expected, actual;
-					float        target, current, pitch;
-					float        yawTarget, yawCurrent;
+				// Use one field list in both directions. The engine updates yaw
+				// separately, so take its delta only after the crossing completes.
+				const auto pose = [](RE::ThirdPersonState& state) {
+					return std::tie(state.posOffsetActual, state.posOffsetExpected,
+						state.currentZoomOffset, state.targetZoomOffset, state.pitchZoomOffset,
+						state.currentYaw, state.targetYaw);
 				};
-				std::optional<CameraPose> cameraPose;
-				RE::ThirdPersonState*     thirdPerson = nullptr;
-				float                     yawBefore = 0.0f;
-
+				using Settings = std::tuple<RE::NiPoint3, RE::NiPoint3, float, float, float, float, float>;
+				std::optional<Settings> snapshot;
+				RE::ThirdPersonState* tracking = nullptr;
+				float yawBefore{};
 				auto* camera = RE::PlayerCamera::GetSingleton();
 				if (ours && a_player && camera && camera->currentState) {
 					yawBefore = a_player->GetAngleZ();
-					const auto cid = camera->currentState->id;
-					if (cid == RE::CameraStates::kThirdPerson || cid == RE::CameraStates::kMount || cid == RE::CameraStates::kDragon) {
-						thirdPerson = static_cast<RE::ThirdPersonState*>(camera->currentState.get());
-						cameraPose = CameraPose{
-							thirdPerson->posOffsetExpected,
-							thirdPerson->posOffsetActual,
-							thirdPerson->targetZoomOffset,
-							thirdPerson->currentZoomOffset,
-							thirdPerson->pitchZoomOffset,
-							thirdPerson->targetYaw,
-							thirdPerson->currentYaw
-						};
+					const auto mode = camera->currentState->id;
+					if (mode == RE::CameraStates::kThirdPerson || mode == RE::CameraStates::kMount ||
+					    mode == RE::CameraStates::kDragon) {
+						tracking = static_cast<RE::ThirdPersonState*>(camera->currentState.get());
+						snapshot.emplace(pose(*tracking));
 					}
 				}
 
+				if (ours && g_activeTrip && !g_activeTrip->cityDestination) {
+					WeatherPreview::Start(a_player, g_activeTrip->weatherView, g_activeTrip->doorID, g_activeTrip->destCellID);
+				}
 				const auto t0 = Clock::now();
 				func(a_player);
 				const double teleportMs = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+				if (ours) WeatherPreview::Sample(a_player, "native");
 
 				g_seamlessTeleport = false;
 				const bool cutHadHandover = std::exchange(g_cutHadHandover, false);
@@ -595,15 +505,11 @@ namespace Portal::SeamlessTravel
 					if (customYaw && a_player) {
 						a_player->SetRotationZ(*customYaw);
 					}
-					if (cameraPose && thirdPerson && a_player) {
-						const float yawTurn = customYaw ? (*customYaw - yawBefore) : (a_player->GetAngleZ() - yawBefore);
-						thirdPerson->posOffsetExpected = cameraPose->expected;
-						thirdPerson->posOffsetActual = cameraPose->actual;
-						thirdPerson->targetZoomOffset = cameraPose->target;
-						thirdPerson->currentZoomOffset = cameraPose->current;
-						thirdPerson->pitchZoomOffset = cameraPose->pitch;
-						thirdPerson->targetYaw = cameraPose->yawTarget + yawTurn;
-						thirdPerson->currentYaw = cameraPose->yawCurrent + yawTurn;
+					if (snapshot && tracking && a_player) {
+						const float delta = (customYaw ? *customYaw : a_player->GetAngleZ()) - yawBefore;
+						pose(*tracking) = *snapshot;
+						tracking->currentYaw += delta;
+						tracking->targetYaw += delta;
 					}
 
 					ResetClothPhysics();
@@ -612,7 +518,9 @@ namespace Portal::SeamlessTravel
 
 					if (auto* sky = RE::Sky::GetSingleton()) {
 						static REL::Relocation<void (*)(RE::Sky*, float)> updateSky{ REL::RelocationID(25682, 26229) };
+						WeatherPreview::Sample(a_player, "preSky");
 						updateSky(sky, 0.0f);
+						WeatherPreview::Sample(a_player, "postSky");
 					}
 					if (a_player) {
 						a_player->Update3DPosition(true);
@@ -850,7 +758,8 @@ namespace Portal::SeamlessTravel
 			a_spec.arrivalYaw,
 			Clock::now(),
 			RemoteCellLite::HoldingCityGate() && RemoteCellLite::HeldWorldSpace() ?
-				RemoteCellLite::HeldWorldSpace()->GetFormID() : 0u
+				RemoteCellLite::HeldWorldSpace()->GetFormID() : 0u,
+			a_spec.weatherView
 		};
 	}
 
@@ -879,6 +788,7 @@ namespace Portal::SeamlessTravel
 
 	void ForgetTrip()
 	{
+		WeatherPreview::Cancel();
 		FlushPendingRenderPipelineReset(true);
 		RemoteCellLite::ResetPostCutMotionState();
 		g_pending.reset();

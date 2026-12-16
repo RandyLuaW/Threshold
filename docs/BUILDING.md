@@ -7,14 +7,14 @@
 ## Prerequisites
 
 - **OS:** Windows 10 / 11 (x64)
-- **Compiler:** Visual Studio 2022 (MSVC x64 toolset, C++23 support)
-- **Build system:** CMake 3.21 or newer (Visual Studio 17 2022 generator or `Ninja Multi-Config`)
+- **Compiler & Assembler:** Visual Studio 2022 (MSVC x64 toolset, C++23 support, plus MASM `ml64.exe` for `src/CellRetention.asm`)
+- **Build system:** CMake 3.21 or newer (`Ninja Multi-Config` recommended, or Visual Studio 17 2022 generator)
 - **Dependencies:**
   - [CommonLibSSE-NG](https://github.com/CharmedBaryon/CommonLibSSE-NG) built with static CRT (`/MT`):
     - Unpatched multi-runtime baseline (`SE 1.5.97 + AE 1.6.x`, Address Library format 1 & 2)
     - Patched AE 1.7.x build (`Runtime::AE` for version `1.7.x` + Address Library format 5 dense table support)
   - `spdlog` (required by CommonLibSSE-NG and the offline test executables)
-  - Windows SDK (`d3d11.lib`, `dxguid.lib`)
+  - Windows SDK (`d3d11.lib`, `d3dcompiler.lib`, `dxguid.lib`, `version.lib`)
 
 `include/LoadingFlowApi.h` is included in this repository. **SKSE Menu Framework 3 headers are not required** — the optional in-game menu resolves exports dynamically at runtime via `GetProcAddress`.
 
@@ -52,14 +52,16 @@ Optional flag:
 
 ## Offline Verification Tests
 
-Two standalone verification targets are defined with `EXCLUDE_FROM_ALL` and are never shipped in the mod archive:
+Three standalone verification targets are defined with `EXCLUDE_FROM_ALL` and are never shipped in the mod archive:
 
 ```bat
-cmake --build build --config Release --target MotionReadbackTest PortalMenuTest
+cmake --build build --config Release --target MotionReadbackTest PortalMenuTest ThresholdRenderTest
 
 build\Release\MotionReadbackTest.exe
 build\Release\PortalMenuTest.exe Threshold.ini i18n\zh-CN\Threshold_Lang.ini
+build\Release\ThresholdRenderTest.exe "<optional-shader-cache-dir>" src\NativeRenderLite.cpp
 ```
 
-- `MotionReadbackTest` validates the D3D11 motion-vector staging readback, sampling window state machine, and routing logic across WARP and hardware devices.
-- `PortalMenuTest` validates INI parsing, atomic save/backup (`Threshold.ini.bak`), conflict detection, draft clamping, and language-file loading. (Note: `PortalMenuTest` creates its scratch folder under `dev/LoadingFlowPortal/build` relative to the current working directory.)
+- `MotionReadbackTest` validates the D3D11 motion-vector staging readback, sampling window state machine, weather policy, and routing logic across WARP and hardware devices.
+- `PortalMenuTest` validates INI parsing, atomic save/backup (`Threshold.ini.bak`), conflict detection, draft clamping, and language-file loading. (Creates its scratch folder under `dev/LoadingFlowPortal/build` relative to the current working directory.)
+- `ThresholdRenderTest` validates the `DoorClip` geometry shader clipping pipeline, `SkyPass` state restoration, `LightBudget` spreading, `CellRetention.asm` x64 ABI forwarding, and `FeatureData` Open Shaders `2.27` layout invariants.

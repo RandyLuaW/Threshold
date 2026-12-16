@@ -43,6 +43,9 @@ namespace Portal::GatePreview
 		}
 
 	public:
+		static constexpr auto capacity = count;
+		std::uint32_t Generation() const noexcept { return building; }
+
 		void Stop() noexcept { live.store(0, std::memory_order_release); }
 
 		void Begin() noexcept

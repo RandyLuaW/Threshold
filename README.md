@@ -23,7 +23,7 @@
 
 No `.esp`, `.esm`, or `.esl` plugin is added, no game records are edited, and nothing is written into your save file. If a destination is not ready yet or a door is ineligible, Threshold yields cleanly to LoadingFlow's normal transition path.
 
-> **Experimental early release (`0.0.2`):** Core routes were field-tested on Skyrim SE 1.5.97 (the `0.0.1` / R23 baseline). **AE 1.6.x and AE 1.7.x support in `0.0.2` is experimental and has NOT been verified in game** (derived from static binary, PDB, and Address Library analysis). Back up your saves before testing.
+> **Experimental early release (`0.0.3`):** Core gameplay — including the rewritten doorway clipping pipeline, interior NPC doorway visibility, `DIAL_NAT.esp` exterior weather preview matching, and Open Shaders `2.27.0.0` exterior feature-buffer support — was verified in game on Skyrim SE 1.5.97. **AE 1.6.x and AE 1.7.x support is experimental and has NOT been verified in game** (derived from static binary, PDB, and Address Library analysis). Back up your saves before testing.
 
 ---
 
@@ -32,8 +32,8 @@ No `.esp`, `.esm`, or `.esl` plugin is added, no game records are edited, and no
 | Capability | How it works | What you see |
 |---|---|---|
 | **Background intent preloading** | Tracks approach distance, gaze alignment, and dwell time to attach the target interior cell, a 3x3 exterior cell block, or a reciprocal walled-city main gate onto a private scene root before you open the door. | Heavy cell attachment work happens while you walk up to the door rather than all at once on activation. |
-| **Live clipped doorway preview** | Merges the ready destination root into the doorway frame, applies a D3D11 Geometry Shader 5-plane clipping mask, and swaps exterior lighting, sky/clouds, and distant LOD strictly inside the opening. | Pressing Activate swings the door open in place so you see the real interior or exterior scene — including actors and weather — through the frame. |
-| **Walk-through cell handover** | Crossing the doorway plane triggers a continuous-position cell transfer and hands the preloaded interior or 3x3 exterior block to the engine grid while recovering borrowed static, tree, scenery, and gate models. | Walking through the open door completes the transition without a loading screen, with position and heading preserved. |
+| **Live clipped doorway preview** | Merges the ready destination root into the doorway frame, applies a D3D11 Geometry Shader clipping pipeline (`DoorClip`), checks interior NPC bounds against the 5-plane doorway aperture, swaps exterior lighting, sky/clouds, and distant LOD strictly inside the opening, and matches `Open Shaders 2.27` `b6` buffers and supported `DIAL_NAT.esp` outdoor weather lighting. | Pressing Activate swings the door open in place so you see the real interior or exterior scene — including interior NPCs, weather, outdoor tone, and distant scenery — right through the frame. |
+| **Walk-through cell handover** | Crossing the doorway plane triggers a continuous-position cell transfer and hands the preloaded interior or 3x3 exterior block to the engine grid while recovering borrowed static, tree, scenery, and gate models and spreading light updates (`LightBudget`). | Walking through the open door completes the transition without a loading screen, with position and heading preserved. |
 | **Post-crossing motion stabilization** | Aligns `previousWorld` transforms on static meshes, persistent structures, and delayed re-attached chunks across the arrival settle window, snaps camera view data on arrival, and resets cloth physics sinks (`hdtsmp64.dll`). | Helps prevent stretched cloth physics and static-mesh ghosting or texture shimmer under TAA, DLSS, frame generation, and Community Shaders / Open Shaders. |
 | **Optional in-game menu** | Dynamically resolves 18 C exports from `SKSEMenuFramework.dll` at runtime (no compile-time dependency) to register **Threshold → Settings** with Basics, Experience, Status, and Diagnostics tabs. | Adjust routes, preload distances, door opening duration, autosave behavior, and diagnostics in game; saves atomically with `Threshold.ini.bak`. |
 
@@ -44,7 +44,7 @@ No `.esp`, `.esm`, or `.esl` plugin is added, no game records are edited, and no
 Read these boundaries before installing:
 
 - **It is not a zero-cost open-world conversion.** Skyrim still separates interiors, Tamriel, and the five walled cities into discrete cells and worldspaces. Preloading moves work earlier in time; if you sprint up to a cold door and activate it immediately before preloading finishes, Threshold yields to LoadingFlow's normal transition.
-- **It does not support Skyrim VR.** Release `0.0.2` ships two runtime builds inside one FOMOD archive: **SE 1.5.97 + AE 1.6.x** (`Address Library` format 1 & 2) and **AE 1.7.x** (`Address Library` format 5, experimental). **AE 1.6.x and AE 1.7.x have NOT been verified in game.**
+- **It does not support Skyrim VR.** Release `0.0.3` ships two runtime builds inside one FOMOD archive: **SE 1.5.97 + AE 1.6.x** (`Address Library` format 1 & 2) and **AE 1.7.x** (`Address Library` format 5, experimental). **AE 1.6.x and AE 1.7.x have NOT been verified in game.**
 - **It does not bundle LoadingFlow or SKSE Menu Framework 3.** Both are separate mods. Threshold stays safely dormant if `LoadingFlow.dll` (`1.4.0+`, Companion API v1) is missing.
 - **It does not handle every teleport in the game.** Scripted `MoveTo` activators, trigger volumes, locked doors, and non-reciprocal or excluded transitions are left untouched for the engine / LoadingFlow.
 
@@ -54,7 +54,7 @@ Read these boundaries before installing:
 
 | Requirement | Version / Notes |
 |---|---|
-| **Skyrim Special Edition / Anniversary Edition** | **SE 1.5.97** (core baseline verified in game), **AE 1.6.x** (experimental, NOT verified in game), or **AE 1.7.x** (experimental, NOT verified in game). VR is not supported. |
+| **Skyrim Special Edition / Anniversary Edition** | **SE 1.5.97** (verified in game), **AE 1.6.x** (experimental, NOT verified in game), or **AE 1.7.x** (experimental, NOT verified in game). VR is not supported. |
 | **SKSE64** | Matching your game runtime (`2.0.20+` for SE 1.5.97, `2.2.x` for AE 1.6.x, `2.3.x` for AE 1.7.x) |
 | **Address Library for SKSE Plugins** | Matching your game runtime (format 1 for SE 1.5.97, format 2 for AE 1.6.x, format 5 for AE 1.7.x) |
 | **LoadingFlow** | **1.4.0+** matching your game runtime (must export Companion API v1) — [GitHub](https://github.com/RandyLuaW/LoadingFlow) |
@@ -67,12 +67,12 @@ No `.esp` / `.esm` / `.esl` file is used, so load order is unaffected.
 ## Quick Start
 
 1. Install **LoadingFlow 1.4.0+** (matching your game runtime) and verify it loads normally.
-2. Remove any older `Threshold` installation before upgrading from `0.0.1`, then install the **Threshold 0.0.2** FOMOD archive with Mod Organizer 2 or Vortex:
+2. Remove any older `Threshold` installation before upgrading, then install the **Threshold 0.0.3** FOMOD archive with Mod Organizer 2 or Vortex:
    - Choose **Skyrim SE 1.5.97 and AE 1.6.x** unless you are on **AE 1.7.x**.
    - English is built in; optionally tick **Simplified Chinese** to include `SKSE/Plugins/Threshold_Lang.ini`.
 3. Launch the game through SKSE64.
 4. Open `Documents/My Games/Skyrim Special Edition/SKSE/Threshold.log` and confirm you see:
-   - `Threshold v0.0.2 initializing` on the first line, and
+   - `Threshold v0.0.3 initializing` on the first line, and
    - `[Bridge] Bound LoadingFlow.dll Companion API v1` and `[Init] Threshold M2 active` after data load.
 5. *(Optional)* Open **Threshold → Settings** in SKSE Menu Framework 3 to inspect connection status or adjust distances, routes, and door opening speed. Changes apply when you move away from active doors; advanced INI flags (including `bEnabled`) require a game restart.
 
@@ -92,7 +92,8 @@ No `.esp` / `.esm` / `.esl` file is used, so load order is unaffected.
 
 ## Known Limitations
 
-- **AE 1.6.x & AE 1.7.x are unverified in game:** All AE IDs, call sites, vtable slots, and struct layouts in `0.0.2` were audited statically against PDBs, Address Library databases, and reference images, and guarded by runtime call-site/prologue checks, but have **not** been tested inside a live AE game session. If a hook fails verification on a specific AE build, Threshold logs `[Hooks]` / `[Travel]` / `[RemoteCell]` diagnostics and degrades or disables cleanly rather than blindly patching.
+- **AE 1.6.x & AE 1.7.x are unverified in game:** All AE IDs, call sites, vtable slots, and struct layouts were audited statically against PDBs, Address Library databases, and reference images, and guarded by runtime call-site/prologue checks, but have **not** been tested inside a live AE game session. If a hook fails verification on a specific AE build, Threshold logs `[Hooks]` / `[Travel]` / `[RemoteCell]` diagnostics and degrades or disables cleanly rather than blindly patching.
+- **Weather & shader profile matching:** `bDialWeatherPreview=1` activates only when the verified `DIAL_NAT.esp` plugin is loaded (otherwise it stays inactive with standard exterior lighting). `bOpenShaders227=1` activates only when `CommunityShaders.dll` reports version `2.27.0.0` (earlier versions use the legacy layout check; vanilla/ENB bypasses this module). Set either key to `0` and restart to isolate.
 - **Unready city-gate fallback recovery:** When you activate one of the five walled-city main gates before its background preview finishes and the host handles the transition, Threshold includes a fallback recovery path (`bRecoverCityGateFallback=1`) for detached gate/borrowed scenery models. That fallback path is less exercised than the ready doorway walk-through path; set `bRecoverCityGateFallback=0` in `Threshold.ini` to isolate it if needed.
 - **First daytime weather snapshot:** On the very first exterior doorway preview after loading a daytime save, directional sun data may briefly wait ~2 seconds before matching the exterior weather blend.
 - **Heavy modlists & VRAM/CPU budget:** Preloading a 3x3 exterior cell block or walled city in the background uses additional CPU and memory while you stand near an exit door. Lower `fExteriorPreAttachDistance` or disable individual routes in the menu if your system is memory-constrained.
@@ -109,7 +110,7 @@ No `.esp` / `.esm` / `.esl` file is used, so load order is unaffected.
 
 ## Building from Source
 
-See [docs/BUILDING.md](./docs/BUILDING.md) for Visual Studio 2022 + CMake/Ninja dual-runtime build steps (`SE 1.5.97 + AE 1.6.x` and `AE 1.7.x`) and offline verification tests (`MotionReadbackTest` and `PortalMenuTest`).
+See [docs/BUILDING.md](./docs/BUILDING.md) for Visual Studio 2022 (MSVC + MASM `ml64.exe`) + CMake/Ninja dual-runtime build steps (`SE 1.5.97 + AE 1.6.x` and `AE 1.7.x`) and offline verification tests (`MotionReadbackTest`, `PortalMenuTest`, and `ThresholdRenderTest`).
 
 ---
 

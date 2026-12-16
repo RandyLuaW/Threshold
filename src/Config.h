@@ -46,7 +46,11 @@ namespace Portal::Config
 		bool  resetSMP = true;
 		bool  shieldWithLoadingFlow = false;
 		bool  verboseLog = false;
+		bool  traceInteriorActors = false;  // Opt-in actor preview diagnostic (off by default in release).
 		bool  gpuMotionProbe = false;
+		bool  openShaders227 = false;
+		bool  dialWeatherPreview = false;
+		bool  traceDoorWeather = false;
 		bool  worldMotionFallback = false;
 		bool  sparseMotionTraversal = false;
 		bool  recoverColdStatics = false;
@@ -60,6 +64,8 @@ namespace Portal::Config
 		bool  roomCullBypass = true;
 		bool  animateMergedRefs = true;
 		bool  showMergedActors = true;
+		bool  interiorActorAperture = false;
+		bool  interiorActorPreviewCull = false;  // Explicit opt-in in the local test package.
 		bool  showExteriorSky = true;
 		// M4c: exterior distant LOD, outdoor lighting swap, doorway sky backdrop (Open Shaders safe), and exterior Havok stepping.
 		bool  showExteriorLOD = true;

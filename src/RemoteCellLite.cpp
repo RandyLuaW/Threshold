@@ -10,6 +10,7 @@
 #include "GateFallback.h"
 #include "LoadingFlowApi.h"
 #include "GatePreview.h"
+#include "InteriorActors.h"
 #include "GateDistance.h"
 #include "DoorGeometry.h"
 #include "Hooks.h"
@@ -38,6 +39,12 @@
 #include <vector>
 
 namespace logger = SKSE::log;
+
+extern "C"
+{
+	void ThresholdCellEntry();
+	std::uintptr_t ThresholdResumeCell{};
+}
 
 namespace Portal::RemoteCellLite
 {
@@ -2070,9 +2077,117 @@ namespace Portal::RemoteCellLite
 			static inline REL::Relocation<decltype(Thunk)> func;
 		};
 
+		[[nodiscard]] std::uintptr_t PreviewKey(const void* object) noexcept
+		{
+			return reinterpret_cast<std::uintptr_t>(object);
+		}
+
+		void BeginInteriorCull(RE::TESObjectCELL* host, RE::NiAVObject* root, bool outdoorRoot, int index)
+		{
+			auto& run = InteriorActors::previewCull;
+			run.Close();
+			const auto cfg = Config::Get();
+			if (!cfg.interiorActorPreviewCull || !cfg.showMergedActors || !cfg.nativeClipMask ||
+			    !cfg.enableLiveDoorway || !g_actorCullHooked || !g_bscCullHooked || !outdoorRoot ||
+			    index < 2 || !host || host->IsInteriorCell() || !g_heldCell || !g_heldCell->IsInteriorCell()) return;
+			auto* cell = root ? root->AsNode() : nullptr;
+			if (!cell || cell->GetChildren().size() <= 3) return;
+			const auto& slots = cell->GetChildren();
+			if (!slots[0] || !slots[3] || !slots[0]->AsNode() || !slots[3]->AsNode()) return;
+			run.Open(PreviewKey(cell), PreviewKey(slots[0].get()), PreviewKey(slots[3].get()));
+			run.Tick();
+			logger::info("[ActorDispatch] open door={:08X} cell={:08X} index={}", g_heldDoor, g_heldCell->GetFormID(), index);
+		}
+
+		void EndInteriorCull()
+		{
+			auto& run = InteriorActors::previewCull;
+			if (!run.Cell()) return;
+			const auto s = run.Close();
+			logger::info("[ActorDispatch] close door={:08X} ticks={} checks={} anchors={} natural={} submitted7={} "
+				"submitted2={} submitted5={} outside5={} overflow={} overlap={}", g_heldDoor, s.ticks, s.checks, s.anchors, s.natural,
+				s.submitted7, s.submitted2, s.submitted5, s.outside5, s.overflow, s.overlap);
+		}
+
 		template <int Tag>
 		struct Process1Hook
 		{
+			// The exterior scene walker sends the direct children of each ordinary
+			// branch to Process1. Use a sibling already being checked by the world
+			// camera. Never infer a camera from a shader, view counter or clock.
+			static void CheckInterior(RE::BSCullingProcess* process, RE::NiAVObject* object,
+				std::uint32_t arg, unsigned tick)
+			{
+				using namespace InteriorActors;
+				auto& run = previewCull;
+				if (!object || !process || !process->camera || !object->parent) return;
+				const auto parent = PreviewKey(object->parent);
+				const auto actorSlot = run.Actors();
+				const bool natural = parent == actorSlot || PreviewKey(object) == actorSlot;
+				if (!natural && (parent != run.Statics() || !run.Pending(tick))) return;
+				if (process->camera != RE::Main::WorldRootCamera()) return;
+				if (natural) {
+					run.Visit(tick, PreviewKey(object));
+					return;
+				}
+				auto* root = g_mergedCell3DAtomic.load(std::memory_order_acquire);
+				if (!root || PreviewKey(root) != run.Cell() || object->parent->parent != root) return;
+				const auto mode = process->cullMode;
+				using Mode = RE::BSCullingProcess::BSCPCullingType;
+				if (mode == static_cast<std::int32_t>(Mode::kAllPass) ||
+				    mode == static_cast<std::int32_t>(Mode::kAllFail)) return;
+				PreviewCull::List todo;
+				if (!run.Claim(tick, todo) || !NativeRenderLite::InteriorMaskActive(root)) return;
+				const auto cfg = Config::Get();
+				if (!cfg.enabled || !cfg.showMergedActors || !cfg.interiorActorPreviewCull ||
+				    !cfg.nativeClipMask || !cfg.enableLiveDoorway) return;
+				// Reacquire live siblings under the existing graph guard. The engine
+				// call below runs without a graph lock, using only local references.
+				std::array<RE::NiPointer<RE::NiAVObject>, maxActors> live{};
+				RE::NiPointer<RE::NiNode> branch;
+				{
+					std::unique_lock guard(PortalGraphSyncMutex(), std::try_to_lock);
+					if (!guard || tick != run.Current() || g_mergedCell3DAtomic.load() != root) return;
+					auto* node = root->AsNode();
+					if (!node || node->GetAppCulled() || node->GetChildren().size() <= 3) return;
+					const auto& slots = node->GetChildren();
+					if (!slots[0] || PreviewKey(slots[0].get()) != actorSlot || slots[3].get() != object->parent) return;
+					branch.reset(slots[0]->AsNode());
+					if (!branch || branch->parent != root || branch->GetAppCulled()) return;
+					const auto& children = branch->GetChildren();
+					for (decltype(children.size()) j = 0; j < children.size(); ++j) {
+						auto* child = children[j].get();
+						if (!child || child->parent != branch.get()) continue;
+						for (unsigned i = 0; i < todo.count; ++i) {
+							const auto& pick = todo.items[i];
+							if (PreviewKey(child) != pick.model) continue;
+							auto* ref = child->GetUserData();
+							if (ref && ref->GetFormID() == pick.ref && ref->Get3D(false) == child &&
+							    ref->GetParentCell() == g_heldCell && !ref->IsDisabled())
+								live[i].reset(child);
+						}
+					}
+				}
+				for (unsigned i = 0; i < todo.count; ++i) {
+					auto* child = live[i].get();
+					if (!child || child->parent != branch.get() || child->GetAppCulled() ||
+					    branch->parent != root || branch->GetAppCulled() || root->GetAppCulled() ||
+					    g_mergedCell3DAtomic.load() != root || !NativeRenderLite::InteriorMaskActive(root)) continue;
+					const auto& pick = todo.items[i];
+					auto& trace = GatePreview::trace;
+					const bool inDoor = pick.code == 5 && cfg.interiorActorAperture &&
+						NativeRenderLite::InteriorActorInDoor(root, process->camera, child->worldBound);
+					if (pick.code == 5 && !inDoor && trace.Active())
+						trace.Mark(trace.Find(pick.model), outsidePortal);
+					if (!run.Take(tick, pick, inDoor)) continue;
+					const auto hit = pick.code == 5 ? submittedPortal : (pick.code == 7 ? submittedPass : submittedZero);
+					if (trace.Active()) trace.Mark(trace.Find(pick.model), hit);
+					// Use the original operation for this exact process. Its own
+					// bounds, visibility, fade, skin and draw logic stay in charge.
+					func(process, child, arg);
+				}
+			}
+
 			static void Thunk(RE::BSCullingProcess* a_this, RE::NiAVObject* a_object, std::uint32_t a_arg2)
 			{
 				if (GateDistance::Contains(a_object) &&
@@ -2080,10 +2195,14 @@ namespace Portal::RemoteCellLite
 					g_lodShadowSkipHits.fetch_add(1, std::memory_order_relaxed);
 					return;
 				}
+				if (const auto tick = InteriorActors::previewCull.Current())
+					CheckInterior(a_this, a_object, a_arg2, tick);
 				if (GatePreview::trace.Active() && a_object && a_this) {
 					if (const auto t = GatePreview::trace.Find(reinterpret_cast<std::uintptr_t>(a_object))) {
 						const bool main = a_this->camera && a_this->camera == RE::Main::WorldRootCamera();
-						GatePreview::trace.Mark(t, main ? GatePreview::Visited | GatePreview::Camera : GatePreview::Visited);
+						const auto hits = main ? GatePreview::Visited | GatePreview::Camera : GatePreview::Visited;
+						GatePreview::trace.Mark(t, hits);
+						InteriorActors::frames.Mark(t, hits);
 					}
 				}
 				// M4e: Never queue merged LandLOD / DistantRefLOD into non-main-camera culling passes
@@ -2159,6 +2278,8 @@ namespace Portal::RemoteCellLite
 				auto* obj = a_actor ? a_actor->Get3D(false) : nullptr;
 				if (obj && !obj->GetAppCulled() && obj->GetFlags().any(kActorNotVisibleFlag) && seen.insert(obj).second) {
 					obj->GetFlags().reset(kActorNotVisibleFlag);
+					if (!g_heldIsExterior && GatePreview::trace.Active())
+						GatePreview::trace.Mark(GatePreview::trace.Find(reinterpret_cast<std::uintptr_t>(obj)), InteriorActors::shownForView);
 					shown.emplace_back(obj);
 				}
 			};
@@ -2423,7 +2544,10 @@ namespace Portal::RemoteCellLite
 				const MotionProbe::PlayerScope observe(motion);
 				const ScopedExteriorFogClipBypass fogClipGuard(bypassExtFogClip);
 				const auto shown = ShowMergedActorsForCull();
+				// Optional correlation only. Other render paths can skip this call site.
+				const auto actorView = InteriorActors::frames.BeginView();
 				func(a_main, a_arg2, a_arg3);
+				InteriorActors::frames.EndView(actorView);
 				HideActorsAgain(shown);
 			}
 			static inline REL::Relocation<decltype(Thunk)> func;
@@ -2433,7 +2557,32 @@ namespace Portal::RemoteCellLite
 		{
 			static void Thunk(void* a_culler, RE::Actor* a_actor)
 			{
+				// Bind the batch before the call, then sample the unmodified result.
+				const auto watch = a_actor && InteriorActors::frames.Active() ?
+					InteriorActors::frames.Find(a_actor->GetFormID()) : InteriorActors::Watch{};
+				const auto tick = InteriorActors::previewCull.Current();
 				original(a_culler, a_actor);
+				const bool candidate = tick && a_actor && g_heldCell && a_actor->GetParentCell() == g_heldCell;
+				InteriorActors::Raw sample;
+				RE::NiAVObject* checked = nullptr;
+				if (watch || candidate) {
+					sample.code = a_actor->GetActorRuntimeData().unk274 & 7u;
+					auto* model = checked = a_actor->Get3D(false);
+					if (model) {
+						sample.flag = model->GetFlags().any(kActorNotVisibleFlag);
+						if (auto* node = model->AsFadeNode()) sample.fade = node->GetRuntimeData().currentFade;
+						const auto& sphere = model->worldBound;
+						sample.x = sphere.center.x;
+						sample.y = sphere.center.y;
+						sample.z = sphere.center.z;
+						sample.radius = sphere.radius;
+					}
+					if (watch) {
+						const auto ticket = GatePreview::trace.Find(PreviewKey(model));
+						if (InteriorActors::frames.Record(watch, ticket, sample))
+							GatePreview::trace.Mark(ticket, InteriorActors::actorCullCalled);
+					}
+				}
 				if (!g_merged || !Config::Get().showMergedActors || !a_actor || !g_heldCell) {
 					return;
 				}
@@ -2446,6 +2595,14 @@ namespace Portal::RemoteCellLite
 					obj->GetFlags().reset(kActorNotVisibleFlag);
 				}
 				a_actor->GetActorRuntimeData().unk274 |= 0x0Fu;
+				auto& run = InteriorActors::previewCull;
+				if (candidate && checked && tick == run.Current() && PreviewKey(checked->parent) == run.Actors()) {
+					const bool allowed = !g_heldIsExterior && a_actor != RE::PlayerCharacter::GetSingleton() &&
+						!a_actor->IsDisabled() && !a_actor->IsDead() && !checked->GetAppCulled() &&
+						std::isfinite(sample.fade) && std::isfinite(sample.radius) && sample.radius > 0 &&
+						std::isfinite(sample.x) && std::isfinite(sample.y) && std::isfinite(sample.z);
+					run.Check(tick, PreviewKey(checked), a_actor->GetFormID(), sample, allowed, Config::Get().interiorActorAperture);
+				}
 			}
 			static inline void (*original)(void*, RE::Actor*) = nullptr;
 		};
@@ -2724,6 +2881,278 @@ namespace Portal::RemoteCellLite
 			bool later{};
 		};
 		PreviewCatalogue g_previewTrace;
+
+		// R25. The render callbacks only mark numeric tickets. A fresh catalogue
+		// after one second picks up models attached after the door first opened.
+		struct ActorObservation
+		{
+			InteriorActors::Link link{};
+			InteriorActors::Link window{};
+			std::array<InteriorActors::Window, InteriorActors::maxRows> rows{};
+			GatePreview::Ticket root{}, slot0{}, slot3{};
+			unsigned count{}, controls{};
+			bool post{};
+			bool open{}, late{};
+			Clock::time_point next{};
+		} g_actorPreview;
+		InteriorActors::Link g_actorArrival;
+		Clock::time_point g_actorAfter{};
+		std::uint32_t g_actorSerial{};
+
+		void StopActorWindow(const char* stage) noexcept
+		{
+			auto& obs = g_actorPreview;
+			if (!obs.open) return;
+			auto& trace = GatePreview::trace;
+			trace.Stop();
+			const auto report = InteriorActors::frames.Stop();
+			obs.open = false;
+			obs.post = false;
+			logger::info("[ActorFrame] window batch={} stage={} cell={:08X} views={} controls={} staticViews={}",
+				obs.window.batch, stage, obs.window.cell, report.views, obs.controls, report.staticViews);
+			if (!report.views)
+				logger::warn("[ActorFrame] unavailable batch={} stage={} reason=noCompletePlayerView", obs.window.batch, stage);
+			InteriorActors::Controls controls;
+			for (unsigned i = 0; i < obs.controls; ++i) controls.Add(obs.rows[obs.count + i], trace);
+			auto camera = [&](GatePreview::Ticket t) { return t ? int(!!(trace.Read(t) & GatePreview::Camera)) : -1; };
+			logger::info("[ActorWindow] controls batch={} stage={} total={} camera={} main={} drawn={} cameraDrawn={} "
+				"overflow={} example={:08X} slot={} cellCamera={} slot0Camera={} slot3Camera={}",
+				obs.window.batch, stage, obs.controls, controls.camera, controls.main, controls.drawn, controls.cameraDrawn,
+				controls.overflow, controls.ref, controls.slot, camera(obs.root), camera(obs.slot0), camera(obs.slot3));
+			for (unsigned i = 0; i < obs.count; ++i) {
+				const auto& row = obs.rows[i];
+				const auto root = trace.Read(row.root);
+				const auto stats = row.Read(trace);
+				logger::info("[ActorPreview] render batch={} stage={} ref={:08X} rootCamera={} actorCull={} reveal={} "
+					"sampled={} overflow={} camera={} setup={} main={} rejected={} clipped={} issued={}",
+					obs.window.batch, stage, row.id, !!(root & GatePreview::Camera), !!(root & InteriorActors::actorCullCalled),
+					!!(root & InteriorActors::shownForView), row.used, row.missed, stats.camera,
+					stats.setup, stats.main, stats.rejected, stats.clipped, stats.issued);
+				logger::info("[ActorDispatch] parts batch={} stage={} ref={:08X} via7={} via2={} faceKnown={} "
+					"faces={} faceCamera={} faceDraw={} skins={} skinCamera={} skinDraw={}",
+					obs.window.batch, stage, row.id, !!(root & InteriorActors::submittedPass),
+					!!(root & InteriorActors::submittedZero), row.faceKnown, stats.faces, stats.faceCamera,
+					stats.faceDraw, stats.skins, stats.skinCamera, stats.skinDraw);
+				logger::info("[ActorAperture] batch={} stage={} ref={:08X} via5={} outside5={} worlds={} controlWorlds={} drawWorlds={}",
+					obs.window.batch, stage, row.id, !!(root & InteriorActors::submittedPortal),
+					!!(root & InteriorActors::outsidePortal), report.worlds, report.controlWorlds, report.drawWorlds[i]);
+				const auto& win = report.windows[i];
+				const auto& eg = win.example;
+				logger::info("[ActorWindow] raw batch={} stage={} ref={:08X} slot={} tracked={} matched={} mask={:02X} "
+					"other={} otherMask={:02X} flag20={} n0={} n2={} n5={} n6={} n7={} code={} raw20={} rawFade={:.9g} "
+					"sphere=({:.1f},{:.1f},{:.1f},{:.1f})",
+					obs.window.batch, stage, row.id, row.slot, !!row.root, win.matched, win.mask, win.other, win.otherMask,
+					win.flag20, win.codes[0], win.codes[2], win.codes[5], win.codes[6], win.codes[7],
+					eg.code, eg.flag, eg.fade, eg.x, eg.y, eg.z, eg.radius);
+				if (!report.views) continue;
+				const auto& scores = report.scores[i];
+				const auto& ex = scores.example;
+				const auto& raw = ex.raw;
+				logger::info("[ActorFrame] sample batch={} stage={} ref={:08X} slot={} checks={} rawMask={:02X} replaced={} "
+					"paired={} paired7={} camera7={} main7={} issued7={} view={} code={} raw20={} rawFade={:.9g} "
+					"sphere=({:.1f},{:.1f},{:.1f},{:.1f}) same={} hits={:04X} static={:08X} staticSlot={} staticHits={:04X}",
+					obs.window.batch, stage, row.id, row.slot, scores.checks, scores.rawMask, scores.replaced,
+					scores.paired, scores.paired7, scores.camera7, scores.main7, scores.issued7,
+					ex.view, raw.code, raw.flag, raw.fade, raw.x, raw.y, raw.z, raw.radius,
+					raw.same, ex.hits, ex.control, ex.controlSlot, ex.controlHits);
+			}
+		}
+
+		int ActorCellSlot(RE::NiAVObject* obj, RE::NiAVObject* root) noexcept
+		{
+			auto* node = root ? root->AsNode() : nullptr;
+			if (!node || !obj) return -1;
+			for (unsigned i = 0; obj && obj->parent != root && i < 128; ++i) obj = obj->parent;
+			if (!obj || obj->parent != root) return -1;
+			const auto& slots = node->GetChildren();
+			for (decltype(slots.size()) i = 0; i < slots.size(); ++i)
+				if (slots[i].get() == obj) return static_cast<int>(i);
+			return -1;
+		}
+
+		void ReadActors(InteriorActors::Link key, RE::TESObjectCELL* cell, const char* stage, bool track = false, bool post = false) noexcept
+		{
+			if (!key.batch || !cell || cell->GetFormID() != key.cell || !cell->IsInteriorCell()) return;
+			auto& trace = GatePreview::trace;
+			auto& obs = g_actorPreview;
+			if (track && trace.Active()) {
+				logger::warn("[ActorPreview] incomplete batch={} stage={} reason=busy", key.batch, stage);
+				return;
+			}
+			try {
+				using Ref = RE::NiPointer<RE::TESObjectREFR>;
+				std::array<Ref, InteriorActors::maxActors> refs{};
+				struct StaticRef { Ref ref; float distance; };
+				std::vector<StaticRef> candidates;
+				auto* cellRoot = Cell3D(cell);
+				unsigned total = 0;
+				auto* player = RE::PlayerCharacter::GetSingleton();
+				cell->ForEachReference([&](RE::TESObjectREFR* ref) {
+					if (ref && ref != player && ref->As<RE::Actor>()) {
+						if (total < refs.size()) refs[total].reset(ref);
+						++total;
+					} else if (track && player && cellRoot && ref && !ref->IsDisabled() && ref->GetBaseObject() &&
+						ref->GetBaseObject()->Is(RE::FormType::Static) && ref->Get3D(false)) {
+						const auto pos = cellRoot->world * ref->GetPosition();
+						const float d = pos.GetSquaredDistance(player->GetPosition());
+						if (std::isfinite(d)) candidates.push_back({ Ref(ref), d });
+					}
+					return RE::BSContainer::ForEachResult::kContinue;
+				});
+				const unsigned count = std::min(total, InteriorActors::maxActors);
+				if (track) {
+					trace.Begin();
+					obs.count = count;
+					obs.controls = 0;
+					obs.window = key;
+					obs.post = post;
+					std::sort(candidates.begin(), candidates.end(), [](const auto& a, const auto& b) {
+						return a.distance < b.distance;
+					});
+				}
+				unsigned enabled = 0, withModel = 0, attached = 0;
+				std::scoped_lock guard(PortalGraphSyncMutex());
+				if (track) {
+					obs.root = trace.Track(reinterpret_cast<std::uintptr_t>(cellRoot));
+					auto slotTicket = [&](std::uint16_t i) -> GatePreview::Ticket {
+						auto* node = cellRoot ? cellRoot->AsNode() : nullptr;
+						if (!node || i >= node->GetChildren().size()) return {};
+						return trace.Track(reinterpret_cast<std::uintptr_t>(node->GetChildren()[i].get()));
+					};
+					obs.slot0 = slotTicket(0);
+					obs.slot3 = slotTicket(3);
+				}
+				for (unsigned i = 0; i < count; ++i) {
+					auto* actor = refs[i]->As<RE::Actor>();
+					auto* model = actor->Get3D(false);
+					const auto id = actor->GetFormID();
+					auto* base = actor->GetBaseObject();
+					auto* owner = actor->GetParentCell();
+					const auto* process = actor->GetActorRuntimeData().currentProcess;
+					const int level = process ? static_cast<int>(process->processLevel.underlying()) : -1;
+					const bool active = !actor->IsDisabled() && !actor->IsDead();
+					const bool inside = model && cellRoot && IsDescendantOf(model, cellRoot);
+					if (active) {
+						++enabled;
+						if (model) ++withModel;
+						if (inside) ++attached;
+					}
+					auto& row = obs.rows[i];
+					if (track) {
+						row = {};
+						row.id = id;
+						row.slot = ActorCellSlot(model, cellRoot);
+						row.root = trace.Track(reinterpret_cast<std::uintptr_t>(model));
+					}
+					const RE::NiAVObject* face = track && model ? actor->GetFaceNode() : nullptr;
+					if (track) row.faceKnown = face && face != model && IsDescendantOf(face, model);
+					unsigned hidden = 0, shapes = 0, skins = 0, paths = 0, fadedPaths = 0, skinPaths = 0;
+					float fade = -1.0f;
+					auto* ancestor = model;
+					for (unsigned j = 0; ancestor && j < 128; ++j, ancestor = ancestor->parent) {
+						if (ancestor->GetAppCulled()) ++hidden;
+						if (auto* f = ancestor->AsFadeNode(); f && fade < 0) fade = f->GetRuntimeData().currentFade;
+					}
+					WalkAV(model, [&](RE::NiAVObject* item) {
+						auto* geo = item->AsGeometry();
+						if (!geo) return;
+						++shapes;
+						if (geo->GetGeometryRuntimeData().skinInstance) ++skins;
+						auto* parent = item;
+						for (unsigned j = 0; j < 128 && parent && parent != model && !parent->GetAppCulled(); ++j)
+							parent = parent->parent;
+						if (!hidden && parent == model) {
+							++paths;
+							if (geo->GetGeometryRuntimeData().skinInstance) ++skinPaths;
+							auto* node = item;
+							for (unsigned j = 0; node && j < 128; ++j, node = node->parent) {
+								if (auto* fadeNode = node->AsFadeNode(); fadeNode && fadeNode->GetRuntimeData().currentFade <= 0.f) {
+									++fadedPaths;
+									break;
+								}
+								if (node == cellRoot) break;
+							}
+						}
+						if (track) {
+							using Row = InteriorActors::Window;
+							const auto part = row.faceKnown && IsDescendantOf(geo, face) ? Row::face :
+								(geo->GetGeometryRuntimeData().skinInstance ? Row::skin : Row::other);
+							row.Track(trace, PreviewKey(geo), part);
+						}
+					}, true);
+					const auto pos = actor->GetPosition();
+					const auto world = model ? model->world.translate : RE::NiPoint3{};
+					const auto expected = cellRoot ? cellRoot->world * pos : pos;
+					logger::info("[ActorPreview] ref batch={} stage={} ref={:08X} base={:08X} owner={:08X} active={} level={} "
+						"model={} parent={} inCell={} app={} hidden={} flag20={} fade={:.2f} shapes={} skins={} paths={} skinPaths={} fadedPaths={} "
+						"xyz=({:.0f},{:.0f},{:.0f}) world=({:.0f},{:.0f},{:.0f}) delta={:.1f}",
+						key.batch, stage, id, base ? base->GetFormID() : 0u, owner ? owner->GetFormID() : 0u, active, level,
+						model != nullptr, model && model->parent, inside, model && model->GetAppCulled(), hidden,
+						model && model->GetFlags().any(kActorNotVisibleFlag), fade, shapes, skins, paths, skinPaths, fadedPaths,
+						pos.x, pos.y, pos.z, world.x, world.y, world.z, model ? std::sqrt(world.GetSquaredDistance(expected)) : -1.f);
+				}
+				if (track) {
+					for (const auto& c : candidates) {
+						if (obs.controls == InteriorActors::maxControls) break;
+						auto* model = c.ref->Get3D(false);
+						const auto slot = ActorCellSlot(model, cellRoot);
+						if (slot < 0 || !model || model->GetAppCulled()) continue;
+						auto& row = obs.rows[count + obs.controls];
+						row = {};
+						row.id = c.ref->GetFormID();
+						row.slot = slot;
+						row.root = trace.Track(reinterpret_cast<std::uintptr_t>(model));
+						WalkAV(model, [&](RE::NiAVObject* item) {
+							if (row.used < 12 && item->AsGeometry() && !item->GetAppCulled())
+								row.Track(trace, reinterpret_cast<std::uintptr_t>(item));
+						}, true);
+						if (row.used) ++obs.controls;
+					}
+					InteriorActors::frames.Start(trace.Generation(), obs.rows.data(), count, obs.controls, post);
+					obs.open = true;
+					trace.Publish();
+				}
+				logger::info("[ActorPreview] summary batch={} stage={} door={:08X} cell={:08X} total={} sampled={} "
+					"active={} models={} attached={} overflow={}", key.batch, stage, key.door, key.cell,
+					total, count, enabled, withModel, attached, total - count);
+			} catch (...) {
+				if (track) {
+					trace.Stop();
+					InteriorActors::frames.Stop();
+					obs.post = false;
+					obs.open = false;
+				}
+				logger::warn("[ActorPreview] incomplete batch={} stage={}", key.batch, stage);
+			}
+		}
+
+		void RecordInteriorQueue(const char* stage)
+		{
+			if (!g_heldCell || g_heldIsExterior) return;
+			const auto cfg = Config::Get();
+			if (!cfg.traceInteriorActors) return;
+			auto* data = g_heldCell->GetRuntimeData().loadedData;
+			const int ordinary = data ? static_cast<int>(data->queuedRefCount) : -1;
+			const int critical = data ? static_cast<int>(data->criticalQueuedRefCount) : -1;
+			const auto state = InteriorActors::Phase(g_ready, g_actorsPromoted, ordinary + critical,
+				g_lastQueued, g_quietSec, cfg.readyQuietSec);
+			logger::info("[ActorPreview] queue stage={} door={:08X} cell={:08X} phase={} elapsedMs={:.0f} "
+				"queued={} critical={} prior={} promoted={} quiet={:.3f} required={:.3f} stuck={:.3f}",
+				stage, g_heldDoor, g_heldCell->GetFormID(), state, ElapsedAttachMs(), ordinary, critical, g_lastQueued,
+				g_actorsPromoted, g_quietSec, cfg.readyQuietSec, g_stuckSec);
+		}
+
+		void OpenActorWindow(RE::TESObjectCELL* cell)
+		{
+			if (!cell || !Config::Get().traceInteriorActors || !g_heldDoor || !cell->IsInteriorCell()) return;
+			auto& obs = g_actorPreview;
+			obs.link = { ++g_actorSerial, g_heldDoor, cell->GetFormID() };
+			obs.late = false;
+			obs.next = Clock::now() + std::chrono::seconds(1);
+			logger::info("[ActorPreview] begin batch={} door={:08X} cell={:08X} showActors={} elapsedMs={:.0f}",
+				obs.link.batch, g_heldDoor, obs.link.cell, Config::Get().showMergedActors, ElapsedAttachMs());
+			ReadActors(obs.link, cell, "open", true);
+		}
 
 		void BeginPreviewTrace(const RE::NiTransform& mapping) noexcept
 		{
@@ -3375,39 +3804,39 @@ namespace Portal::RemoteCellLite
 			g_handedRoomLights = LightScene::Take(a_scene, ofRoom);
 		}
 
-		std::size_t TellScriptsOfArrival(RE::TESObjectCELL* a_cell)
+		// Replay only to the VM. Dispatching to the global event bus would
+		// also notify unrelated listeners which have already seen the attach.
+		std::size_t TellScriptsOfArrival(RE::TESObjectCELL* cell)
 		{
-			auto* vm = RE::SkyrimVM::GetSingleton();
-			auto* sources = RE::ScriptEventSourceHolder::GetSingleton();
-			if (!vm || !sources || !a_cell) {
-				return 0;
-			}
-			auto* attachSink = static_cast<RE::BSTEventSink<RE::TESCellAttachDetachEvent>*>(vm);
-			auto* loadedSink = static_cast<RE::BSTEventSink<RE::TESObjectLoadedEvent>*>(vm);
+			if (!cell) return 0;
+			auto* runtime = RE::SkyrimVM::GetSingleton();
+			auto* events = RE::ScriptEventSourceHolder::GetSingleton();
+			if (!runtime || !events) return 0;
 
-			std::vector<RE::NiPointer<RE::TESObjectREFR>> refs;
-			a_cell->ForEachReference([&](RE::TESObjectREFR* a_ref) {
-				if (a_ref) {
-					refs.emplace_back(a_ref);
-				}
+			const auto deliver = [runtime, events]<class Event>(const Event& message) {
+				RE::BSTEventSink<Event>* listener = runtime;
+				listener->ProcessEvent(&message, events->GetEventSource<Event>());
+			};
+
+			// Take strong references while enumerating. VM callbacks may change
+			// the cell list, so dispatch outside the enumeration lock.
+			using Reference = RE::NiPointer<RE::TESObjectREFR>;
+			std::vector<Reference> pending;
+			cell->ForEachReference([&pending](RE::TESObjectREFR* item) {
+				if (item != nullptr) pending.emplace_back(item);
 				return RE::BSContainer::ForEachResult::kContinue;
 			});
 
-			for (const auto& ref : refs) {
-				const RE::TESCellAttachDetachEvent attached{ ref, true };
-				attachSink->ProcessEvent(&attached, sources->GetEventSource<RE::TESCellAttachDetachEvent>());
-				if (ref->Get3D()) {
-					const RE::TESObjectLoadedEvent loaded{ ref->GetFormID(), true };
-					loadedSink->ProcessEvent(&loaded, sources->GetEventSource<RE::TESObjectLoadedEvent>());
-				}
-			}
-			auto* loadedData = a_cell->GetRuntimeData().loadedData;
-			if (loadedData && (loadedData->unk17C & 0xFFu) != 0u) {  // refsFullyLoaded
-				const RE::TESCellFullyLoadedEvent full{ a_cell };
-				static_cast<RE::BSTEventSink<RE::TESCellFullyLoadedEvent>*>(vm)->ProcessEvent(
-					&full, sources->GetEventSource<RE::TESCellFullyLoadedEvent>());
-			}
-			return refs.size();
+			const auto dispatch = [&](const Reference& item) {
+				deliver(RE::TESCellAttachDetachEvent{ item, true });
+				if (!item->Get3D()) return;
+				deliver(RE::TESObjectLoadedEvent{ item->GetFormID(), true });
+			};
+			std::ranges::for_each(pending, dispatch);
+			const auto* data = cell->GetRuntimeData().loadedData;
+			const bool complete = data && static_cast<std::uint8_t>(data->unk17C);
+			if (complete) deliver(RE::TESCellFullyLoadedEvent{ cell });
+			return pending.size();
 		}
 
 		std::vector<RE::TESObjectCELL*> g_inFlightAttachCells;
@@ -3501,6 +3930,7 @@ namespace Portal::RemoteCellLite
 			static std::uint8_t Thunk(RE::TESObjectCELL* a_cell, bool a_arg2)
 			{
 				if (a_cell && a_cell == std::exchange(g_roomTaken, nullptr)) {
+					if (g_actorArrival.batch) ReadActors(g_actorArrival, a_cell, "beforeVM");
 					const auto refCount = TellScriptsOfArrival(a_cell);
 					logger::info("[RemoteCell] RoomFinishHook completed arrival for {} (VM events for {} ref(s))",
 						DescribeCell(a_cell), refCount);
@@ -4233,37 +4663,17 @@ namespace Portal::RemoteCellLite
 			if (!Hooks::VerifyUnloadPrologue(unload.address(), "remote: unload buffer guard")) {
 				return false;
 			}
-			std::array<std::uint8_t, 59> stub{
-				0x51, 0x52, 0x41, 0x50, 0x41, 0x51,  // push rcx, rdx, r8, r9
-				0x48, 0x83, 0xEC, 0x28,              // sub rsp, 28h
-				0x48, 0x89, 0xD1,                    // mov rcx, rdx
-				0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0,  // mov rax, &KeepHeld
-				0xFF, 0xD0,                          // call rax
-				0x48, 0x83, 0xC4, 0x28,              // add rsp, 28h
-				0x41, 0x59, 0x41, 0x58, 0x5A, 0x59,  // pop r9, r8, rdx, rcx
-				0x84, 0xC0,                          // test al, al
-				0x75, 0x13,                          // jnz ret (+19 -> offset 58)
-				0x48, 0x85, 0xD2,                    // test rdx, rdx
-				0x74, 0x0E,                          // jz ret  (+14 -> offset 58)
-				0xFF, 0x25, 0, 0, 0, 0,              // jmp [rip+0]
-				0, 0, 0, 0, 0, 0, 0, 0,              // resume = unload + 9
-				0xC3                                 // ret (offset 58)
-			};
-			const auto keepPtr = reinterpret_cast<std::uintptr_t>(&KeepHeld);
-			const auto resumePtr = unload.address() + 9;
-			std::memcpy(stub.data() + 15, &keepPtr, sizeof(keepPtr));
-			std::memcpy(stub.data() + 50, &resumePtr, sizeof(resumePtr));
-
-			auto& trampoline = SKSE::GetTrampoline();
-			auto* copy = trampoline.allocate(stub.size());
-			if (!copy) {
-				logger::error("[RemoteCell] Failed to allocate trampoline stub for UnloadHook");
-				return false;
-			}
-			std::memcpy(copy, stub.data(), stub.size());
-			trampoline.write_branch<5>(unload.address(), reinterpret_cast<std::uintptr_t>(copy));
+			// The x64 entry is part of the plugin image. Verify the short guard
+			// before publishing its continuation or installing the existing SKSE branch.
+			ThresholdResumeCell = unload.address() + 9;
+			SKSE::GetTrampoline().write_branch<5>(unload.address(), &ThresholdCellEntry);
 			return true;
 		}
+	}
+
+	extern "C" bool ThresholdProtectCell(void*, RE::TESObjectCELL* candidate)
+	{
+		return !candidate || KeepHeld(candidate);
 	}
 
 	bool InstallHooks()
@@ -4332,6 +4742,25 @@ namespace Portal::RemoteCellLite
 		return state == 0 || state == 2 || state == 3 || state == 4;
 	}
 
+	// Both preview paths use the same two-step attachment. Lighting stays
+	// separate because a room can require a geometry check before that step.
+	static void AttachPreviewGraph(RE::TESObjectCELL* cell)
+	{
+		using Link = void (*)(RE::TESObjectCELL*, RE::NiNode*);
+		using Finalize = std::uint8_t (*)(RE::TESObjectCELL*, bool);
+		static REL::Relocation<Link> connect{ REL::RelocationID(18518, 18976) };
+		static REL::Relocation<Finalize> commit{ REL::RelocationID(18594, 19063) };
+		connect(cell, g_scene.get());
+		commit(cell, true);
+	}
+
+	static void ActivatePreviewLighting(RE::TESObjectCELL* cell)
+	{
+		using Activate = void (*)(RE::TESObjectCELL*, bool);
+		static REL::Relocation<Activate> run{ REL::RelocationID(18590, 19059) };
+		run(cell, true);
+	}
+
 	bool Attach(RE::TESObjectCELL* a_cell, RE::FormID a_doorID)
 	{
 		if (!g_hooksInstalled || !a_cell) {
@@ -4374,14 +4803,10 @@ namespace Portal::RemoteCellLite
 		const auto worldLights = LightScene::WorldLights();
 
 		REL::Relocation<bool (*)(RE::TESObjectCELL*)>                loadTempData{ REL::RelocationID(18637, 19111) };
-		REL::Relocation<void (*)(RE::TESObjectCELL*, RE::NiNode*)> attachCell{ REL::RelocationID(18518, 18976) };
-		REL::Relocation<std::uint8_t (*)(RE::TESObjectCELL*, bool)> finishAttach{ REL::RelocationID(18594, 19063) };
-		REL::Relocation<void (*)(RE::TESObjectCELL*, bool)>        attachRefLights{ REL::RelocationID(18590, 19059) };
 
 		g_attachingRemote = true;
 		loadTempData(a_cell);
-		attachCell(a_cell, g_scene.get());
-		finishAttach(a_cell, true);
+		AttachPreviewGraph(a_cell);
 		g_attachingRemote = false;
 
 		if (worldScene) {
@@ -4427,7 +4852,7 @@ namespace Portal::RemoteCellLite
 			g_actorsPromoted = true;
 		}
 
-		attachRefLights(a_cell, true);
+		ActivatePreviewLighting(a_cell);
 		const int adopted = LightScene::Adopt(g_scene.get(), cell3D);
 
 		if (worldScene) {
@@ -4440,6 +4865,7 @@ namespace Portal::RemoteCellLite
 			}
 		}
 
+		RecordInteriorQueue("attach");
 		logger::info("[RemoteCell] Pre-attaching {} via door 0x{:08X} (actorsHigh={}, adoptedLights={})",
 			DescribeCell(a_cell), a_doorID, promoted, adopted);
 		return true;
@@ -4610,9 +5036,6 @@ namespace Portal::RemoteCellLite
 		REL::Relocation<RE::TESObjectCELL* (*)(RE::TESWorldSpace*, std::int16_t, std::int16_t)>                            wsLoadCell{ REL::RelocationID(20026, 20460) };
 		REL::Relocation<RE::TESObjectLAND* (*)(RE::TESObjectCELL*)>                                                        getLand{ REL::RelocationID(18513, 18970) };
 		REL::Relocation<bool (*)(RE::TESObjectLAND*, bool, bool)>                                                          loadVertices{ REL::RelocationID(18331, 18747) };
-		REL::Relocation<void (*)(RE::TESObjectCELL*, RE::NiNode*)>                                                         attachCell{ REL::RelocationID(18518, 18976) };
-		REL::Relocation<std::uint8_t (*)(RE::TESObjectCELL*, bool)>                                                        finishAttach{ REL::RelocationID(18594, 19063) };
-		REL::Relocation<void (*)(RE::TESObjectCELL*, bool)>                                                                attachRefLights{ REL::RelocationID(18590, 19059) };
 
 		// Center cell (0,0) first so g_heldCells[0] is always the arrival door's cell.
 		std::vector<std::pair<std::int16_t, std::int16_t>> offsets{
@@ -4700,8 +5123,7 @@ namespace Portal::RemoteCellLite
 
 			g_inFlightAttachCells.push_back(cell);
 			g_attachingRemote = true;
-			attachCell(cell, g_scene.get());
-			finishAttach(cell, true);
+			AttachPreviewGraph(cell);
 			g_attachingRemote = false;
 
 			if (auto* land = getLand(cell)) {
@@ -4712,7 +5134,7 @@ namespace Portal::RemoteCellLite
 
 			auto* c3d = Cell3D(cell);
 			if (c3d && cell->cellState.get() == RE::TESObjectCELL::CellState::kAttached && c3d->parent == g_scene.get()) {
-				attachRefLights(cell, true);
+				ActivatePreviewLighting(cell);
 				StillExteriorLooseObjects(cell);
 				attachedCells.push_back(cell);
 			} else {
@@ -4942,8 +5364,21 @@ namespace Portal::RemoteCellLite
 
 	void Update(float a_delta)
 	{
+		InteriorActors::previewCull.Tick();
 		CheckGateFallback();
 		CheckSwitchArrival();
+		if (g_actorArrival.batch && g_actorAfter != Clock::time_point{}) {
+			auto* player = RE::PlayerCharacter::GetSingleton();
+			auto* current = player ? player->GetParentCell() : nullptr;
+			const bool same = current && current->GetFormID() == g_actorArrival.cell;
+			if (!same || Clock::now() >= g_actorAfter) {
+				if (g_actorPreview.post) StopActorWindow(same ? "post" : "moved");
+				if (same) ReadActors(g_actorArrival, current, "settled");
+				else logger::info("[ActorPreview] moved batch={}", g_actorArrival.batch);
+				g_actorArrival = {};
+				g_actorAfter = {};
+			}
+		}
 		// One close-range comparison after the normal two-second observation.
 		if (g_bridgeWatch.serial && Clock::now() >= g_bridgeCheck) {
 			const auto now = Clock::now();
@@ -5067,6 +5502,7 @@ namespace Portal::RemoteCellLite
 			g_exteriorGroundReady = false;
 			g_hasHeldLinkedDoorPos = false;
 			g_lastGroundProbeAt = {};
+			EndInteriorCull();
 			g_mergedCell3DAtomic.store(nullptr, std::memory_order_release);
 			g_mergedCell3D = nullptr;
 			g_heldCell = nullptr;
@@ -5089,6 +5525,11 @@ namespace Portal::RemoteCellLite
 		}
 
 		if (g_merged) {
+			if (!g_heldIsExterior && g_actorPreview.open && !g_actorPreview.late && Clock::now() >= g_actorPreview.next) {
+				StopActorWindow("early");
+				g_actorPreview.late = true;
+				ReadActors(g_actorPreview.link, g_heldCell, "late", true);
+			}
 			bool anyAdopted = false;
 			if (g_heldIsExterior) {
 				anyAdopted |= ProcessExteriorPersistentSlice();
@@ -5168,6 +5609,8 @@ namespace Portal::RemoteCellLite
 					}
 				}
 			}
+			if (!g_heldIsExterior && cfg.traceInteriorActors)
+				logger::info("[ActorPreview] promote door={:08X} cell={:08X} requested={} pending={}", g_heldDoor, g_heldCell->GetFormID(), promoted, totalPending);
 			if (promoted > 0) {
 				// Let Update re-check queued counts if promoting queued actor 3D loads.
 				g_quietSec = 0.0f;
@@ -5195,6 +5638,7 @@ namespace Portal::RemoteCellLite
 				}
 			}
 			g_ready = true;
+			RecordInteriorQueue("ready");
 			const double ms = std::chrono::duration<double, std::milli>(Clock::now() - g_attachedAt).count();
 			logger::info("[RemoteCell] Pre-attach READY: {} (exterior={}, cells={}, persistentAdopted={}) in {:.1f} ms (queued={}, stuckTimedOut={})",
 				DescribeCell(g_heldCell), g_heldIsExterior, g_heldCells.size(), g_borrowedPersistent.size(),
@@ -5293,6 +5737,14 @@ namespace Portal::RemoteCellLite
 				g_previewScenery.serial, g_heldDoor, g_ready, a_immediate, ElapsedAttachMs(), g_lastQueued, g_quietSec, g_stuckSec);
 			TraceGateModel("linkedRelease", g_previewScenery.serial, g_heldLinkedDoorID);
 		}
+		if (!g_heldIsExterior) {
+			if (!a_handOver && !g_ready) RecordInteriorQueue(a_immediate ? "unreadyRelease" : "cancel");
+			if (a_handOver && g_actorPreview.link.Matches(g_heldDoor, g_heldCell->GetFormID())) {
+				g_actorArrival = g_actorPreview.link;
+				g_actorAfter = {};
+			}
+			g_actorPreview.link = {};
+		}
 		const bool hostFallback = a_hostGate && a_immediate && !a_handOver && PrepareHostGate(*a_hostGate);
 		auto*                           cell = std::exchange(g_heldCell, nullptr);
 		auto                            cells = std::move(g_heldCells);
@@ -5315,6 +5767,7 @@ namespace Portal::RemoteCellLite
 		g_exteriorRefreshSkipped.clear();
 		g_exteriorRefreshAccum = 0.0f;
 		g_exteriorMergedSec = 0.0f;
+		EndInteriorCull();
 		g_mergedCell3DAtomic.store(nullptr, std::memory_order_release);
 		g_mergedCell3D = nullptr;
 		RestoreMergedCollisions();
@@ -5742,6 +6195,13 @@ namespace Portal::RemoteCellLite
 
 	void OnTeleportArrived(RE::PlayerCharacter* a_player)
 	{
+		if (g_actorArrival.batch) {
+			auto* actual = a_player ? a_player->GetParentCell() : nullptr;
+			if (actual && actual->GetFormID() == g_actorArrival.cell && actual->IsInteriorCell()) {
+				ReadActors(g_actorArrival, actual, "arrived", Config::Get().traceInteriorActors, true);
+				g_actorAfter = Clock::now() + std::chrono::seconds(2);
+			} else g_actorArrival = {};
+		}
 		MotionProbe::SetWorldMotionDue(Config::Get().worldMotionFallback);
 		// Also follow a cold exit with no handed cells. Inspect the live grid on a later player update.
 		g_arrivalCell = 0;
@@ -5837,6 +6297,7 @@ namespace Portal::RemoteCellLite
 				// Cancel any async removals queued when UnmergeFromWorld ran right before teleport,
 				// otherwise lights already present in worldScene->activeLights would be evicted next frame.
 				lightsCancelRem = LightScene::CancelPendingRemovals(worldScene, extLights);
+				const auto resident = LightScene::Snapshot(worldScene);
 				for (auto& l : extLights) {
 					if (!l || !l->light) {
 						++lightsNullNi;
@@ -5852,7 +6313,7 @@ namespace Portal::RemoteCellLite
 					}
 					if (!underAdopted) {
 						++lightsNotUnder;
-					} else if (LightScene::ContainsNiLight(worldScene, l->light.get())) {
+					} else if (resident.contains(l->light.get())) {
 						++lightsKeptInWorld;
 					}
 				}
@@ -5866,10 +6327,11 @@ namespace Portal::RemoteCellLite
 				});
 			}
 			if (!extLights.empty()) {
-				// Only dispose lights that are NOT already live in worldScene!
+				// Resample after Give because the engine owns successful submissions.
+				const auto registered = LightScene::Snapshot(worldScene);
 				std::vector<RE::NiPointer<RE::BSLight>> toDispose;
 				for (auto& l : extLights) {
-					if (l && l->light && (!worldScene || !LightScene::ContainsNiLight(worldScene, l->light.get()))) {
+					if (l && l->light && !registered.contains(l->light.get())) {
 						toDispose.push_back(std::move(l));
 					}
 				}
@@ -5967,6 +6429,13 @@ namespace Portal::RemoteCellLite
 		auto* hostParent = ChooseMergeParent(a_hostCell, a_sourceDoor);
 		if (!hostParent) {
 			return false;
+		}
+
+		// A new preview takes precedence over the optional arrival window.
+		if (g_actorPreview.post) {
+			StopActorWindow("postShort");
+			g_actorArrival = {};
+			g_actorAfter = {};
 		}
 
 		// A city preview must never borrow the live exterior's sky or LOD.
@@ -6394,6 +6863,8 @@ namespace Portal::RemoteCellLite
 		g_previewMotionPasses = 0;
 		g_previewMotionFixed = 0;
 		MotionProbe::OpenPreview(false, a_sourceDoor ? a_sourceDoor->GetFormID() : g_heldDoor, g_heldCell->GetFormID());
+		BeginInteriorCull(a_hostCell, cell3D, underObjRoot, cellIdxInHost);
+		OpenActorWindow(g_heldCell);
 		{
 			std::uint32_t largeGeo = 0;
 			std::uint32_t inMergedRoot = 0;
@@ -6523,12 +6994,18 @@ namespace Portal::RemoteCellLite
 		if (!g_merged) {
 			return;
 		}
-		SnapshotPreviewTrace(true);
+		if (g_heldIsExterior) {
+			SnapshotPreviewTrace(true);
+		} else if (g_actorPreview.open) {
+			StopActorWindow(g_actorPreview.late ? "late" : "early");
+			ReadActors(g_actorPreview.link, g_heldCell, "closing");
+		}
 		MotionProbe::ClosePreview();
 		if (Config::Get().worldMotionFallback && Config::Get().verboseLog) {
 			logger::info("[WorldMotion] preview door={:08X} fallbackPasses={} mergedFix={}",
 				g_heldDoor, g_previewMotionPasses, g_previewMotionFixed);
 		}
+		EndInteriorCull();
 		g_mergedCell3DAtomic.store(nullptr, std::memory_order_release);
 		g_merged = false;
 		g_mergedCell3D = nullptr;
@@ -6742,8 +7219,15 @@ namespace Portal::RemoteCellLite
 
 	void ResetPostCutMotionState() noexcept
 	{
+		EndInteriorCull();
 		g_borrowedModels = {};
 		GatePreview::trace.Stop();
+		InteriorActors::frames.Stop();
+		g_actorPreview.post = false;
+		g_actorAfter = {};
+		g_actorPreview.open = false;
+		g_actorPreview.link = {};
+		g_actorArrival = {};
 		g_gateRefs = {};
 		g_gateCut = {};
 		g_gateFollow = {};

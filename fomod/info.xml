@@ -2,7 +2,7 @@
 <fomod>
   <Name>Threshold</Name>
   <Author>RandyLua</Author>
-  <Version>0.0.2</Version>
-  <Description>Experimental live doorways and background cell preloading for Skyrim SE 1.5.97, AE 1.6.x (unverified), and AE 1.7.x (experimental, unverified). Requires LoadingFlow 1.4.0+ (Companion API v1). Includes runtime selector and optional Simplified Chinese menu translation.</Description>
+  <Version>0.0.3</Version>
+  <Description>Experimental live doorways and background cell preloading for Skyrim SE 1.5.97 (verified), AE 1.6.x (experimental, unverified), and AE 1.7.x (experimental, unverified). Adds rewritten doorway clipping, interior NPC doorway visibility, DIAL_NAT weather preview matching, and Open Shaders 2.27 lighting support. Requires LoadingFlow 1.4.0+ (Companion API v1).</Description>
   <Website>https://github.com/RandyLuaW/Threshold</Website>
 </fomod>

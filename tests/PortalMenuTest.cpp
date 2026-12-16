@@ -89,6 +89,66 @@ namespace Portal::Menu
 		auto original = GetBytes(path);
 		Config::Load();
 		const auto active = Config::Get();
+		Check(active.dialWeatherPreview && !active.traceDoorWeather, "release packaged weather preview on, trace off");
+		Check(active.openShaders227, "2.27 profile requested by R32");
+		{
+			Config::Settings prior{};
+			std::istringstream old("[General]\nbDialWeatherPreview=1\n");
+			Check(Config::Parse(old, prior) && !prior.openShaders227, "R31 config does not opt in");
+			auto opt = active;
+			std::istringstream disabled("[General]\nbOpenShaders227=0\nbDialWeatherPreview=1\n");
+			Check(Config::Parse(disabled, opt) && !opt.openShaders227 && opt.dialWeatherPreview, "independent rollback");
+		}
+		{
+			Config::Settings prior{};
+			std::istringstream before("[General]\nbVerboseLog=0\n");
+			Check(Config::Parse(before, prior) && !prior.dialWeatherPreview && !prior.traceDoorWeather,
+				"older INI preserves R30");
+			auto opt = active;
+			std::istringstream traceOnly("[General]\nbDialWeatherPreview=0\nbTraceDoorWeather=1\n");
+			Check(Config::Parse(traceOnly, opt) && !opt.dialWeatherPreview && opt.traceDoorWeather,
+				"trace without changing the preview");
+			std::istringstream previewOnly("[General]\nbDialWeatherPreview=1\nbTraceDoorWeather=0\n");
+			Check(Config::Parse(previewOnly, opt) && opt.dialWeatherPreview && !opt.traceDoorWeather,
+				"preview without tracing");
+		}
+	Check(active.interiorActorAperture, "R30 test INI enables the aperture test");
+	{
+		std::istringstream v29("[PortalM2]\nbInteriorActorPreviewCull=1\n");
+		Config::Settings previous{};
+		Check(Config::Parse(v29, previous) && previous.interiorActorPreviewCull && !previous.interiorActorAperture,
+			"R29 INI does not enable code 5");
+		std::istringstream rollback("[PortalM2]\nbInteriorActorPreviewCull=1\nbInteriorActorAperture=0\n");
+		Config::Settings explicitOff{};
+		explicitOff.interiorActorAperture = true;
+		Check(Config::Parse(rollback, explicitOff) && explicitOff.interiorActorPreviewCull && !explicitOff.interiorActorAperture,
+			"aperture trial can be disabled independently");
+	}
+	Check(active.interiorActorPreviewCull && active.showMergedActors && active.nativeClipMask, "R29 package requests actor culling");
+	{
+		std::istringstream previous("[PortalM2]\nbShowMergedActors=1\n");
+		Config::Settings old{};
+		Check(Config::Parse(previous, old) && !old.interiorActorPreviewCull, "older files preserve R28 actor behavior");
+		std::istringstream disabled("[PortalM2]\nbInteriorActorPreviewCull=0\n");
+		Config::Settings settings{};
+		settings.interiorActorPreviewCull = true;
+		Check(Config::Parse(disabled, settings) && !settings.interiorActorPreviewCull, "independent visibility opt-out");
+	}
+	Check(!active.traceInteriorActors && !active.verboseLog && !active.gpuMotionProbe, "release diagnostics off by default");
+	{
+		Config::Settings old{};
+		std::istringstream previous("[General]\nbVerboseLog=0\nbGpuMotionProbe=0\n");
+		Check(Config::Parse(previous, old) && !old.traceInteriorActors, "old INI keeps actor trace off");
+		Config::Settings optIn{};
+		std::istringstream enabled("[General]\nbTraceInteriorActors=1\nbVerboseLog=0\n");
+		Check(Config::Parse(enabled, optIn) && optIn.traceInteriorActors && !optIn.verboseLog,
+			"actor trace can be enabled independently of verbose logs");
+		Config::Settings optOut{};
+		optOut.traceInteriorActors = true;
+		std::istringstream disabled("[General]\nbTraceInteriorActors=0\nbVerboseLog=1\n");
+		Check(Config::Parse(disabled, optOut) && !optOut.traceInteriorActors && optOut.verboseLog,
+			"actor trace can be disabled without muting detailed logs");
+	}
 		Check(active.enabled && Values::Read(active) == Values{}, "packaged recommendations with old INI present");
 		Check(active.recoverCityGateFallback && active.recoverBorrowedModels, "r20 recovery defaults");
 		Register(nullptr, {});
@@ -134,6 +194,7 @@ namespace Portal::Menu
 		Press("reload");
 		queued();
 		Check(Update(idle) && !state.Dirty() && Config::Get().gpuMotionProbe, "reload");
+		Check(Config::Get().openShaders227 && Config::Get().dialWeatherPreview && !Config::Get().traceDoorWeather, "menu reload preserves weather and lighting");
 		const auto old = labels;
 		fs::copy_file(zh, "Data/SKSE/Plugins/Threshold_Lang.ini");
 		LoadLabels(Config::LangPath);

@@ -1,10 +1,13 @@
 #include "MotionProbe.h"
+#include "WeatherPolicy.h"
+#include <iostream>
 #include "MotionReadback.h"
 #include "DoorSwitch.h"
 #include "CityGate.h"
 #include "GateRecovery.h"
 #include "GateFallback.h"
 #include "GatePreview.h"
+#include "InteriorActors.h"
 #include "GateVisibility.h"
 #include "ColdStatics.h"
 #include "SceneryTrace.h"
@@ -697,7 +700,338 @@ void TestGateVisibility()
 	std::printf("GateVisibility PASS: slots 1..12, switches, five cities, provider, 4356 grids, signed bounds, shape filters\n");
 }
 
-void TestGatePreview()
+void TestActorFrames()
+	{
+		using namespace Portal::InteriorActors;
+		using namespace Portal::GatePreview;
+		Trace t;
+		Frames sample;
+		Window rows[2]{};
+		t.Begin();
+		rows[0].id = 42;
+		rows[0].root = t.Track(800);
+		rows[0].Track(t, 808);
+		rows[1].id = 77;
+		rows[1].slot = 3;
+		rows[1].Track(t, 816);
+		sample.Start(t.Generation(), rows, 1, 1, false);
+		t.Publish();
+		const auto actor = t.Find(808), fixed = t.Find(816), model = t.Find(800);
+		auto frame = sample.BeginView();
+		CHECK(frame && !sample.Post() && !sample.BeginView());
+		sample.Record(sample.Find(42), model, Raw{ 7 });
+		sample.Mark(actor, Camera | Main | Issued);
+		sample.EndView(frame);
+		frame = sample.BeginView();
+		sample.Mark(fixed, Main | Issued);
+		sample.EndView(frame);
+		frame = sample.BeginView();
+		sample.Record(sample.Find(42), model, Raw{ 7 });
+		sample.Mark(fixed, Main | Issued | Camera);
+		sample.EndView(frame);
+		frame = sample.BeginView();
+		sample.Record(sample.Find(42), {}, Raw{ 6, true });
+		sample.Mark(fixed, Main | Issued);
+		sample.EndView(frame);
+		const auto stale = sample.Find(42);
+		auto first = sample.Stop();
+		const auto& a = first.scores[0];
+		CHECK(first.views == 4 && first.staticViews == 3 && a.rawMask == 0xC0);
+		CHECK(a.checks == 3 && a.paired7 == 1 && a.paired == 1 && !a.main7 && !a.issued7 && a.replaced == 1);
+		CHECK(a.example.control == 77 && a.example.controlSlot == 3 && a.example.raw.code == 7 && !a.example.hits);
+		CHECK(!sample.BeginView());
+		t.Stop();
+		t.Begin();
+		rows[0].root = t.Track(800);
+		rows[0].used = rows[1].used = 0;
+		rows[0].Track(t, 808);
+		rows[1].Track(t, 816);
+		sample.Start(t.Generation(), rows, 1, 1, true);
+		t.Publish();
+		CHECK(sample.Post());
+		const auto post = sample.BeginView();
+		sample.EndView(frame);
+		sample.Record(stale, model, Raw{ 5 });
+		sample.Record(sample.Find(42), t.Find(800), Raw{ 7 });
+		sample.Mark(actor, Camera);  // stale ticket at the same address
+		sample.Mark(t.Find(808), Main | Issued);
+		sample.Mark(t.Find(816), Main | Issued);
+		sample.EndView(post);
+		const auto second = sample.Stop();
+		CHECK(!sample.Post() && !sample.Active() && second.views == 1);
+		CHECK(second.scores[0].rawMask == 0x80 && second.scores[0].issued7 == 1 && !second.scores[0].camera7);
+		std::printf("ActorFrames PASS: same view, absent controls, replacement, delayed writes, post arrival\n");
+	}
+
+	void TestActorWindows()
+	{
+		using namespace Portal::InteriorActors;
+		using namespace Portal::GatePreview;
+		Trace t;
+		Frames f;
+		Window rows[2]{};
+		rows[0].id = 42;
+		rows[1].id = 77;
+		rows[1].slot = 3;
+		auto start = [&](bool post) {
+			t.Begin();
+			rows[0].root = t.Track(800);
+			rows[1].used = 0;
+			rows[1].Track(t, 816);
+			rows[1].Track(t, 824);
+			f.Start(t.Generation(), rows, 1, 1, post);
+			t.Publish();
+		};
+		start(false);
+		const auto watch = f.Find(42);
+		const auto root = t.Find(800);
+		CHECK(watch && !watch.view && !f.Find(77) && !f.Find(0));
+		CHECK(f.Record(watch, root, Raw{ 7, false, false, 1, 1, 2, 3, 55 }));
+		CHECK(f.Record(watch, root, Raw{ 2 }));
+		CHECK(f.Record(watch, root, Raw{ 6, true }));
+		CHECK(!f.Record(watch, {}, Raw{ 0 }));
+		CHECK(!f.Record(watch, t.Find(816), Raw{ 5 }));
+		CHECK(!f.Record(watch, root, Raw{}));
+		t.Mark(t.Find(816), Main | Camera);
+		t.Mark(t.Find(824), Issued);
+		Controls c;
+		c.Add(rows[1], t);
+		CHECK(c.camera == 1 && c.main == 1 && !c.drawn && !c.ref);
+		t.Mark(t.Find(816), Issued);
+		Controls same;
+		same.Add(rows[1], t);
+		CHECK(same.drawn == 1 && same.cameraDrawn == 1 && same.ref == 77 && same.slot == 3);
+		t.Stop();
+		auto first = f.Stop();
+		const auto& s = first.windows[0];
+		CHECK(!first.views && !first.staticViews && !first.scores[0].checks && !first.scores[0].paired7);
+		CHECK(s.matched == 3 && s.other == 2 && s.mask == 0xC4 && s.otherMask == 0x21);
+		CHECK(s.codes[7] == 1 && s.flag20 == 1 && s.example.code == 7 && s.example.radius == 55);
+		CHECK(!f.Find(42) && !f.Record(watch, root, Raw{ 7 }));
+		start(true);
+		CHECK(f.Post() && !f.Record(watch, t.Find(800), Raw{ 7 }));
+		CHECK(f.Record(f.Find(42), t.Find(800), Raw{ 5 }));
+		auto view = f.BeginView();
+		const auto delayed = f.Find(42);
+		f.EndView(view);
+		view = f.BeginView();
+		CHECK(f.Record(delayed, t.Find(800), Raw{ 6 }));
+		f.EndView(view);
+		const auto second = f.Stop();
+		CHECK(second.windows[0].mask == 0x60 && !second.windows[0].other && !second.scores[0].checks);
+		std::printf("ActorWindows PASS: no PlayerView, same shape, stale epoch, post, delayed view, raw masks\n");
+	}
+
+	void TestPreviewCull()
+	{
+		using namespace Portal::InteriorActors;
+		using namespace Portal::GatePreview;
+		PreviewCull q;
+		q.Tick();
+		CHECK(!q.Current());
+		q.Open(1, 0, 3);
+		q.Tick();
+		CHECK(!q.Current());
+		q.Open(1, 2, 3);
+		q.Tick();
+		const auto first = q.Current();
+		PreviewCull::List ready{};
+		const Raw pass{ 7, false, false, 1 };
+		const Raw zero{ 2, false, false, 0 };
+		CHECK(!q.Claim(first, ready));
+		q.Check(first, 11, 2, pass, true);
+		q.Check(first, 12, 3, zero, true);
+		q.Check(first, 13, 4, pass, false);
+		q.Check(first, 14, 5, Raw{ 5 }, true);
+		q.Check(first, 15, 6, Raw{ 6 }, true);
+		q.Check(first, 16, 7, Raw{ 2, true, false, 0 }, true);
+		q.Check(first, 17, 8, Raw{ 2, false, false, 0.001f }, true);
+		q.Visit(first, 18);
+		q.Check(first, 18, 9, pass, true);
+		q.Check(first, 19, 10, pass, true);
+		q.Check(first, 19, 11, pass, true);
+		q.Check(first, 20, 12, pass, true);
+		q.Visit(first, 20);
+		CHECK(q.Claim(first, ready) && ready.count == 2);
+		CHECK(ready.items[0].ref == 2 && ready.items[1].code == 2);
+		CHECK(!q.Claim(first, ready));
+		CHECK(q.Take(first, ready.items[0]) && !q.Take(first, ready.items[0]));
+		q.Visit(first, 12);
+		CHECK(!q.Take(first, ready.items[1]));
+		q.End();
+		CHECK(!q.Current());
+		q.Tick();
+		const auto second = q.Current();
+		CHECK(second != first);
+		q.Check(first, 11, 2, pass, true);
+		CHECK(!q.Claim(second, ready));
+		q.Check(second, 11, 2, zero, true);
+		CHECK(!q.Take(first, ready.items[0]));
+		std::atomic<unsigned> grants{};
+		auto tryGrant = [&]() {
+			PreviewCull::List batch{};
+			if (q.Claim(second, batch) && batch.count == 1 && q.Take(second, batch.items[0])) ++grants;
+		};
+		std::thread worker(tryGrant);
+		tryGrant();
+		worker.join();
+		CHECK(grants == 1);
+		q.Visit(second, 11);
+		q.Tick();
+		CHECK(!q.Current());
+		const auto summary = q.Close();
+		CHECK(summary.anchors == 2 && summary.submitted7 == 1 && summary.submitted2 == 1 && summary.overlap == 1);
+		q.Open(4, 5, 6);
+		q.Tick();
+		auto tick = q.Current();
+		q.Check(tick, 11, 2, pass, true);
+		q.Visit(tick, 5);
+		CHECK(!q.Claim(tick, ready));
+		q.Close();
+		q.Open(1, 2, 3);
+		q.Tick();
+		tick = q.Current();
+		for (unsigned i = 0; i <= maxActors; ++i) q.Check(tick, 100 + i, 100 + i, pass, true);
+		CHECK(!q.Claim(tick, ready) && q.Close().overflow == 1);
+		q.Open(1, 2, 3);
+		q.Tick();
+		tick = q.Current();
+		q.Check(tick, 11, 2, pass, true);
+		CHECK(q.Claim(tick, ready));
+		q.Close();
+		CHECK(!q.Take(tick, ready.items[0]));
+		Trace partsTrace;
+		Window w;
+		partsTrace.Begin();
+		w.Track(partsTrace, 100, Window::face);
+		w.Track(partsTrace, 101, Window::skin);
+		w.Track(partsTrace, 102);
+		partsTrace.Publish();
+		partsTrace.Mark(partsTrace.Find(100), Camera | Main | Issued);
+		partsTrace.Mark(partsTrace.Find(101), Camera | Setup);
+		partsTrace.Mark(partsTrace.Find(102), Main | Issued);
+		auto shape = w.Read(partsTrace);
+		CHECK(shape.faces == 1 && shape.skins == 1 && shape.skinCamera == 1 && shape.faceDraw == 1);
+		CHECK(!shape.skinDraw && shape.worldDraw == 2);
+		std::printf("PreviewCull PASS: pass, zero fade, hidden, rejections, natural, concurrency, stale, stop, overflow, face only\n");
+	}
+
+	void TestActorAperture()
+	{
+		using namespace Portal::InteriorActors;
+		using namespace Portal::GatePreview;
+		std::array<Limit, 5> edges{};
+		edges.fill({ 1, 10 });
+		CHECK(ApertureOverlap(edges, 2));
+		for (auto& edge : edges) {
+			edge.distance = -1.99;
+			CHECK(ApertureOverlap(edges, 2));
+			edge.distance = -2;
+			CHECK(!ApertureOverlap(edges, 2));
+			edge = { 0, 1 };
+			CHECK(!ApertureOverlap(edges, 2));
+			edge = { 1, std::numeric_limits<double>::quiet_NaN() };
+			CHECK(!ApertureOverlap(edges, 2));
+			edge = { 1, 10 };
+		}
+		CHECK(!ApertureOverlap(edges, 0) && !ApertureOverlap(edges, std::numeric_limits<double>::infinity()));
+		PreviewCull q;
+		PreviewCull::List ready{};
+		q.Open(1, 2, 3);
+		q.Tick();
+		const auto tick = q.Current();
+		const Raw missed{ 5, true, false, 1 };
+		q.Check(tick, 10, 1, missed, true);
+		q.Check(tick, 11, 2, missed, false, true);
+		q.Check(tick, 12, 3, Raw{ 6, true, false, 1 }, true, true);
+		q.Check(tick, 13, 4, Raw{ 5, false, false, 1 }, true, true);
+		q.Check(tick, 14, 5, Raw{ 5, true, false, 0 }, true, true);
+		q.Visit(tick, 15);
+		q.Check(tick, 15, 6, missed, true, true);
+		CHECK(!q.Claim(tick, ready));
+		q.Check(tick, 16, 7, missed, true, true);
+		q.Check(tick, 17, 8, missed, true, true);
+		CHECK(q.Claim(tick, ready) && ready.count == 2);
+		CHECK(!q.Take(tick, ready.items[0]));
+		CHECK(!q.Take(tick, ready.items[0], true));
+		CHECK(q.Take(tick, ready.items[1], true));
+		CHECK(!q.Take(tick, ready.items[1], true));
+		auto result = q.Close();
+		CHECK(result.outside5 == 1 && result.submitted5 == 1 && !result.submitted7 && !result.submitted2);
+
+		Frames f;
+		Trace t;
+		Window rows[2]{};
+		t.Begin();
+		rows[0].Track(t, 800);
+		rows[1].Track(t, 816);
+		f.Start(t.Generation(), rows, 1, 1, false);
+		t.Publish();
+		auto old = t.Find(800);
+		f.Mark(old, Issued);
+		auto key = f.BeginWorld();
+		CHECK(key && !f.BeginWorld());
+		f.Mark(old, Issued);
+		f.Mark(old, Issued);
+		f.Mark(t.Find(816), Issued);
+		f.EndWorld(key);
+		auto next = f.BeginWorld();
+		f.EndWorld(key);
+		f.Mark(old, Main);
+		f.Mark(t.Find(816), Issued);
+		f.EndWorld(next);
+		auto first = f.Stop();
+		CHECK(first.worlds == 2 && first.controlWorlds == 2 && first.drawWorlds[0] == 1 && !first.views);
+		t.Stop();
+		t.Begin();
+		rows[0].used = 0;
+		rows[0].Track(t, 800);
+		f.Start(t.Generation(), rows, 1, 0, true);
+		t.Publish();
+		next = f.BeginWorld();
+		f.Mark(old, Issued);
+		f.EndWorld(next);
+		auto second = f.Stop();
+		CHECK(second.worlds == 1 && !second.drawWorlds[0] && !second.controlWorlds);
+		std::printf("ActorAperture PASS: five planes, invalid bounds, opt-out, code 5 only, dedup, world draw coverage\n");
+	}
+
+	void TestInteriorActors()
+	{
+		using namespace Portal::InteriorActors;
+		using namespace Portal::GatePreview;
+		using PhaseName = std::string_view;
+		CHECK(PhaseName(Phase(false, false, 2, 5, 0, .35f)) == "initialQueue");
+		CHECK(PhaseName(Phase(false, true, 1, 0, 0, .35f)) == "afterPromotion");
+		CHECK(PhaseName(Phase(false, true, 0, 1, 0, .35f)) == "justDrained");
+		CHECK(PhaseName(Phase(false, true, 0, 0, .25f, .35f)) == "quietWindow");
+		CHECK(PhaseName(Phase(false, false, 0, 0, 0, .35f)) == "awaitPromotion");
+		CHECK(PhaseName(Phase(true, true, 0, 0, .36f, .35f)) == "ready");
+		const Link link{ 7, 0x1A6F7, 0x165B7 };
+		CHECK(link.Matches(0x1A6F7, 0x165B7));
+		CHECK(!link.Matches(0x165C7, 0x165B7) && !link.Matches(0x1A6F7, 0x1A27A));
+		Trace t;
+		Window early;
+		t.Begin();
+		early.Track(t, 0x110);
+		early.Track(t, 0x220);
+		t.Publish();
+		t.Mark(t.Find(0x110), Camera | Main | Setup | Clipped | Issued);
+		t.Mark(t.Find(0x220), Setup | Main | Empty);
+		t.Stop();
+		const auto result = early.Read(t);
+		CHECK(result.camera == 1 && result.main == 2 && result.issued == 1 && result.rejected == 1);
+		Window late;
+		t.Begin();
+		for (unsigned i = 0; i <= maxShapes; ++i) late.Track(t, 0x110u + i * 16);
+		t.Publish();
+		t.Mark(early.geometry[0], Issued);
+		CHECK(late.Read(t).issued == 0 && late.used == maxShapes && late.missed == 1);
+		t.Stop();
+		std::printf("InteriorActors PASS: queue phases, door pair, camera, mixed draws, overflow and stale epoch\n");
+	}
+
+	void TestGatePreview()
 {
 	using namespace Portal::GatePreview;
 	CHECK(AtThreshold(true, 1910, 350, 1498));
@@ -1188,14 +1522,89 @@ void TestWindows(Device& d, bool dump)
 	std::printf("Window PASS: off, dual-stage, dedup, transition, fallback, reset, no-source, full-RT, timeout, typeless owner\n");
 }
 
+static void TestWeather()
+{
+	using namespace Portal::WeatherPreview;
+	const State host{ 1, 0, 1, 1.f }, match{ 2, 0, 0, 1.f }, stale{ 3, 0, 0, 1.f }, pending{ 2, 3, 0, .8f };
+	CHECK(Select(true, true, host, 2, &match) == Choice::matched);
+	CHECK(!Replace(Choice::matched) && !Replace(Choice::legacy));
+	CHECK(Select(true, true, host, 2, &stale) == Choice::different);
+	CHECK(Select(true, true, host, 2, &pending) == Choice::blending);
+	CHECK(Select(true, true, host, 2, nullptr) == Choice::missing);
+	CHECK(Replace(Choice::different) && Replace(Choice::missing) && Replace(Choice::blending));
+	CHECK(Select(false, true, host, 2, &stale) == Choice::legacy);
+	CHECK(Select(true, false, host, 2, &stale) == Choice::legacy);
+	CHECK(Select(true, true, host, 0, &stale) == Choice::legacy);
+	for (const auto& bad : { State{}, pending, State{1,0,7,1.f}, State{1,0,0,.5f},
+		State{1,0,0,std::numeric_limits<float>::quiet_NaN()} })
+		CHECK(Select(true, true, bad, 2, &stale) == Choice::legacy);
+	CHECK(!Decode({}));
+	CHECK(!Decode(std::vector<unsigned char>(316331)));
+	Schedule s;
+	CHECK(!s.Due(49) && s.Due(50) && !s.Due(50));
+	CHECK(s.Due(1100) && !s.Due(1101) && !s.Done());
+	CHECK(s.Due(5000) && s.Done() && !s.Due(5050));
+	Schedule expired;
+	CHECK(!expired.Due(6000) && expired.Done());
+	std::printf("Weather PASS: scope, override, blend, snapshots, missing, opt-out, version, deadlines\n");
+}
+
+// Optional fixture. Supply a local ESP, seven runtime master prefixes and
+// archived host/snapshot/arrival triples. No game binary ships with the tests.
+static void ReplayWeather(const char* path)
+{
+	using namespace Portal::WeatherPreview;
+	std::ifstream input(path, std::ios::binary | std::ios::ate);
+	const auto rows = ReadMapping(input);
+	CHECK(rows);
+	std::array<std::uint32_t, kFiles.size()> prefixes{};
+	for (auto& prefix : prefixes) CHECK(std::cin >> std::hex >> prefix);
+	auto resolve = [&](std::uint32_t id, std::string_view plugin) {
+		return prefixes.at(std::ranges::find(kFiles, plugin) - kFiles.begin()) | id;
+	};
+	const auto pairs = Resolve(*rows, resolve);
+	CHECK(pairs);
+	auto bad = *rows;
+	bad[1].host = bad[0].host;
+	CHECK(!Resolve(bad, resolve));
+	CHECK(!Resolve(*rows, [](auto, auto) { return 0u; }));
+	for (const auto& row : *pairs) std::printf("pair %08X %08X\n", row.host, row.outside);
+	std::uint32_t id{}, old{}, actual{}, same{}, cold{}, changed{};
+	while (std::cin >> std::hex >> id >> old >> actual) {
+		auto it = std::ranges::find(*pairs, id, &Record::host);
+		CHECK(it != pairs->end());
+		const State host{ id, 0, 0, 1.f }, snap{ old, 0, 0, 1.f };
+		const auto choice = Select(true, true, host, it->outside, old ? &snap : nullptr);
+		CHECK(choice != Choice::legacy);
+		const auto result = Replace(choice) ? it->outside : old;
+		CHECK(actual == result);
+		if (choice == Choice::matched) ++same;
+		else if (choice == Choice::missing) ++cold;
+		else ++changed;
+		std::printf("sample %08X %08X -> %08X actual=%08X\n", id, old, result, actual);
+	}
+	CHECK(changed + same + cold > 0);
+	std::printf("Replay PASS: changed=%u same=%u cold=%u\n", changed, same, cold);
+}
+
 int main(int argc, char** argv)
 {
+	TestWeather();
+	if (argc == 3 && std::string_view(argv[1]) == "--weather-replay") {
+		ReplayWeather(argv[2]);
+		return 0;
+	}
 	TestDoorSwitch();
 	TestCityGates();
 	TestWhiterunGround();
 	TestGateRecovery();
 	TestGateFallback();
-	TestGatePreview();
+	TestInteriorActors();
+	TestActorFrames();
+	TestActorWindows();
+	TestPreviewCull();
+	TestActorAperture();
+		TestGatePreview();
 	TestGateVisibility();
 	TestSwitchPress();
 	TestWaterPreview();

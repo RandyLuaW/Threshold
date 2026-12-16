@@ -11,6 +11,7 @@
 #include "PortalMenu.h"
 #include "RemoteCellLite.h"
 #include "SeamlessTravel.h"
+#include "WeatherPreview.h"
 
 #include <RE/Skyrim.h>
 #include <SKSE/SKSE.h>
@@ -65,6 +66,7 @@ namespace Portal::Scanner
 			g_switchDelay = {};
 		}
 
+		std::uint32_t     g_weatherView = 0;
 		RE::FormID        g_openDestCellID = 0;
 		RE::FormID        g_openSourceDoorID = 0;
 		Clock::time_point g_doorwayOpenedAt{};
@@ -128,7 +130,8 @@ namespace Portal::Scanner
 					g_openDestCellID,
 					true,
 					arrivalPos,
-					arrivalYaw
+					arrivalYaw,
+					g_weatherView
 				});
 			}
 		}
@@ -797,6 +800,7 @@ namespace Portal::Scanner
 			{
 				func(a_this, a_delta);
 				UpdatePortalMenu();
+				WeatherPreview::Poll(a_this);
 				Tick(a_this, a_delta);
 			}
 			static inline REL::Relocation<decltype(Thunk)> func;
@@ -1009,6 +1013,7 @@ namespace Portal::Scanner
 							spec.toSourceRotate = mapping->previewToSource.rotate;
 							spec.toSourceTranslate = mapping->previewToSource.translate;
 							spec.worldSpace = readyExteriorMatch ? RemoteCellLite::HeldWorldSpace() : nullptr;
+							spec.weatherView = ++g_weatherView;
 							NativeRenderLite::SetDoor(spec);
 							if (gate)
 								logger::info("[CityGate] open door={:08X} linked={:08X} to={:08X} center={:08X} yawDelta={:.4f}",

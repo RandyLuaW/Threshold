@@ -115,6 +115,14 @@ namespace Portal::Config
 					out.enabled = ParseBool(val, out.enabled);
 				} else if (key == "bverboselog") {
 					out.verboseLog = ParseBool(val, out.verboseLog);
+				} else if (key == "btraceinterioractors") {
+					out.traceInteriorActors = ParseBool(val, out.traceInteriorActors);
+				} else if (key == "bopenshaders227") {
+					out.openShaders227 = ParseBool(val, out.openShaders227);
+				} else if (key == "bdialweatherpreview") {
+					out.dialWeatherPreview = ParseBool(val, out.dialWeatherPreview);
+				} else if (key == "btracedoorweather") {
+					out.traceDoorWeather = ParseBool(val, out.traceDoorWeather);
 				} else if (key == "bgpumotionprobe") {
 					out.gpuMotionProbe = ParseBool(val, out.gpuMotionProbe);
 				} else if (key == "bworldmotionfallback") {
@@ -211,6 +219,10 @@ namespace Portal::Config
 					out.animateMergedRefs = ParseBool(val, out.animateMergedRefs);
 				} else if (key == "bshowmergedactors") {
 					out.showMergedActors = ParseBool(val, out.showMergedActors);
+				} else if (key == "binterioractorpreviewcull") {
+					out.interiorActorPreviewCull = ParseBool(val, out.interiorActorPreviewCull);
+				} else if (key == "binterioractoraperture") {
+					out.interiorActorAperture = ParseBool(val, out.interiorActorAperture);
 				} else if (key == "bshowexteriorsky") {
 					out.showExteriorSky = ParseBool(val, out.showExteriorSky);
 				} else if (key == "bshowexteriorlod") {
@@ -283,6 +295,8 @@ namespace Portal::Config
 			return;
 		}
 		Publish(cfg);
+		logger::info("[ActorDispatch] enabled={} show={} clip={} aperture5={}", cfg.interiorActorPreviewCull, cfg.showMergedActors, cfg.nativeClipMask, cfg.interiorActorAperture);
+		logger::info("[ActorPreview] enabled={} verbose={} gpu={}", cfg.traceInteriorActors, cfg.verboseLog, cfg.gpuMotionProbe);
 		logger::info("[Config] loaded {} (enabled={} intent={} dist={:.0f}/{:.0f} extDist={:.0f}/{:.0f} dot>={:.2f} hold={:.2f}s settle={:.2f}s quiet={:.2f}s ext2int={} int2int={} int2ext={} handExt={} skipAutosave={} shieldLF={} M2[live={} clip={} roomCull={} anim={} actors={} extSky={} extLOD={} extLight={} skyBackdrop={} extHavok={} open={:.2f}s swing={:.0f}deg/keepVanilla>={:.0f}deg cross={:.1f} cooldown={:.2f}s autoFallbackClip={} ratio={:.2f} windows={}])",
 			iniPath.string(), cfg.enabled, cfg.intentPreAttach,
 			cfg.preAttachDistance, cfg.detachDistance,

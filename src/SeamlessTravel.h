@@ -14,6 +14,7 @@ namespace Portal::SeamlessTravel
 		bool         exactWalkThrough = false;
 		RE::NiPoint3 arrivalWorldPos{};
 		float        arrivalYaw = 0.0f;
+		std::uint32_t weatherView = 0;
 	};
 
 	[[nodiscard]] bool InstallHooks();
