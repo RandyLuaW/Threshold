@@ -753,10 +753,53 @@ namespace Portal::SeamlessTravel
 			ExtraFrameHook::func = trampoline.write_call<5>(extraFrameSite.address(), ExtraFrameHook::Thunk);
 		}
 
-		if (!REL::Module::IsAE() && !REL::Module::IsVR()) {
-			REL::Relocation<std::uintptr_t> shiftViewSite{ REL::ID(35560), 0x2D2 };
-			if (Hooks::VerifyCall(shiftViewSite.address(), REL::RelocationID(75696, 0), "travel: ShiftCameraViewData")) {
-				ShiftCameraViewDataHook::func = trampoline.write_call<5>(shiftViewSite.address(), ShiftCameraViewDataHook::Thunk);
+		if (!REL::Module::IsVR()) {
+			const REL::RelocationID kShiftTarget(75696, 77505);
+			const auto              mainDraw = REL::Relocation<std::uintptr_t>(REL::RelocationID(35560, 36559)).address();
+			std::uintptr_t          shiftSite = mainDraw + Hooks::Offset(0x2D2, 0x2F0, 0x2F0, 0x2F0);
+			bool                    shiftOk = false;
+			if (REL::Module::IsAE() && mainDraw && kShiftTarget.address()) {
+				const auto expected = kShiftTarget.address();
+				auto       isDirectMatch = [expected](std::uintptr_t a_addr) noexcept {
+                    if (!Hooks::InGameText(a_addr)) {
+                        return false;
+                    }
+                    const auto* code = reinterpret_cast<const std::uint8_t*>(a_addr);
+                    if (code[0] != 0xE8) {
+                        return false;
+                    }
+                    std::int32_t rel = 0;
+                    std::memcpy(&rel, code + 1, sizeof(rel));
+                    return a_addr + 5 + rel == expected;
+                };
+				if (!isDirectMatch(shiftSite)) {
+					// AE 1.6.x Main::Draw (36559) is 29 bytes shorter than 1.7.104; locate the unique
+					// `lea rcx, [rip+disp32] ; call ShiftCameraViewData` site inside [0x200, 0x450].
+					std::uintptr_t found = 0;
+					int            hits = 0;
+					for (std::uintptr_t off = 0x200; off <= 0x450; ++off) {
+						const auto cand = mainDraw + off;
+						if (!Hooks::InGameText(cand - 7) || !Hooks::InGameText(cand + 5)) {
+							continue;
+						}
+						const auto* code = reinterpret_cast<const std::uint8_t*>(cand);
+						if (code[-7] == 0x48 && code[-6] == 0x8D && code[-5] == 0x0D && isDirectMatch(cand)) {
+							found = cand;
+							++hits;
+						}
+					}
+					if (hits == 1) {
+						shiftSite = found;
+						logger::info("[Travel] Located AE ShiftCameraViewData call at Main::Draw+0x{:X}", found - mainDraw);
+					}
+				}
+			}
+			if (Hooks::VerifyCall(shiftSite, kShiftTarget, "travel: ShiftCameraViewData")) {
+				ShiftCameraViewDataHook::func = trampoline.write_call<5>(shiftSite, ShiftCameraViewDataHook::Thunk);
+				shiftOk = true;
+			}
+			if (!shiftOk) {
+				logger::warn("[Travel] ShiftCameraViewData hook skipped; arrival motion-vector snap relies on ShadowState alone");
 			}
 		}
 

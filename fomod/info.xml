@@ -2,6 +2,7 @@
 <fomod>
   <Name>Threshold</Name>
   <Author>RandyLua</Author>
-  <Version>0.0.1</Version>
-  <Description>Live doorways and background cell preloading for Skyrim SE 1.5.97. Requires LoadingFlow 1.4.0+ (Companion API v1). Optional in-game menu via SKSE Menu Framework 3.</Description>
+  <Version>0.0.2</Version>
+  <Description>Experimental live doorways and background cell preloading for Skyrim SE 1.5.97, AE 1.6.x (unverified), and AE 1.7.x (experimental, unverified). Requires LoadingFlow 1.4.0+ (Companion API v1). Includes runtime selector and optional Simplified Chinese menu translation.</Description>
+  <Website>https://github.com/RandyLuaW/Threshold</Website>
 </fomod>

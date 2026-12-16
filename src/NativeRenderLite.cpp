@@ -1040,8 +1040,8 @@ namespace Portal::NativeRenderLite
 						hostSunFade = rt.fade;
 					}
 				}
-				if (!REL::Module::IsAE()) {
-					static REL::Relocation<std::byte**> s_mgrState{ REL::ID(527731) };
+				if (!REL::Module::IsVR()) {
+					static REL::Relocation<std::byte**> s_mgrState{ REL::RelocationID(527731, 414660) };
 					if (s_mgrState.get() && *s_mgrState.get()) {
 						hostSunScale = *reinterpret_cast<const float*>(*s_mgrState.get() + 0xE0);
 					}
@@ -1183,8 +1183,8 @@ namespace Portal::NativeRenderLite
 							*dirPtr = d;
 							swappedSun = true;
 
-							if (!REL::Module::IsAE()) {
-								static REL::Relocation<std::byte**> s_mgrState{ REL::ID(527731) };
+							if (!REL::Module::IsVR()) {
+								static REL::Relocation<std::byte**> s_mgrState{ REL::RelocationID(527731, 414660) };
 								if (s_mgrState.get() && *s_mgrState.get()) {
 									auto* sc = reinterpret_cast<float*>(*s_mgrState.get() + 0xE0);
 									if (*sc < 0.05f) {
@@ -5022,10 +5022,10 @@ namespace Portal::NativeRenderLite
 				g_renderWorldHooked = true;
 			}
 		}
-		if (!REL::Module::IsAE() && !REL::Module::IsVR()) {
-			// SE 100424 + 0x28D (0x1412E40FD): call SE 100520 (ISSAOComposite(sao, srcRT=0x71, dstRT=1)).
-			REL::Relocation<std::uintptr_t> issaoComp{ REL::ID(100424), 0x28D };
-			if (Hooks::VerifyCall(issaoComp.address(), REL::RelocationID(100520, 0), "native: ISSAOComposite")) {
+		if (!REL::Module::IsVR()) {
+			// SE 100424+0x28D -> SE 100520; AE 107142+0x2BA -> AE 107245 (ISSAOComposite(sao, srcRT=0x71, dstRT=1)).
+			REL::Relocation<std::uintptr_t> issaoComp{ REL::RelocationID(100424, 107142), REL::Relocate(0x28D, 0x2BA) };
+			if (Hooks::VerifyCall(issaoComp.address(), REL::RelocationID(100520, 107245), "native: ISSAOComposite")) {
 				ISSAOCompositeHook::func = SKSE::GetTrampoline().write_call<5>(issaoComp.address(), ISSAOCompositeHook::Thunk);
 				g_issaoCompositeHooked = true;
 			}
@@ -5087,12 +5087,15 @@ namespace Portal::NativeRenderLite
 			std::memcpy(base + kOffPreviousPosAdjust, base + kOffPosAdjust, sizeof(RE::NiPoint3));
 			std::memcpy(base + kOffPrevViewProjMatUnjittered, base + kOffViewProjMatUnjittered, sizeof(float) * 16);
 		}
-		if (!REL::Module::IsAE()) {
-			// SE 1.5.97 BSGraphics::State (ID 524998): ViewData array at +0xA0 (count at +0xB0, stride 0x290).
-			static REL::Relocation<std::byte*> s_gfxState{ REL::ID(524998) };
+		{
+			// BSGraphics::State (SE 524998 / AE 411479): kCameraDataCacheA BSTArray (stride 0x290).
+			// SE 1.5.97: data +0xA0, count +0xB0 | AE 1.6.x: data +0xA8, count +0xB8 | AE >= 1.7.99: data +0xB8, count +0xC8.
+			static REL::Relocation<std::byte*> s_gfxState{ REL::RelocationID(524998, 411479) };
 			if (auto* state = s_gfxState.get()) {
-				auto*       data = *reinterpret_cast<std::byte**>(state + 0xA0);
-				const auto  count = *reinterpret_cast<const std::uint32_t*>(state + 0xB0);
+				const auto  offData = Hooks::Offset<std::uintptr_t>(0xA0, 0xA8, 0xA8, 0xB8);
+				const auto  offCount = Hooks::Offset<std::uintptr_t>(0xB0, 0xB8, 0xB8, 0xC8);
+				auto*       data = *reinterpret_cast<std::byte**>(state + offData);
+				const auto  count = *reinterpret_cast<const std::uint32_t*>(state + offCount);
 				constexpr std::uintptr_t kViewDataStride = 0x290;
 				constexpr std::uintptr_t kOffVDViewProjUnj = 0x100;
 				constexpr std::uintptr_t kOffVDPrevViewProjUnj = 0x180;

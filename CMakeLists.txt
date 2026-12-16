@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
 
 project(Threshold
-    VERSION 0.3.23
+    VERSION 0.0.2
     LANGUAGES CXX
 )
 
@@ -66,7 +66,7 @@ target_include_directories(${PROJECT_NAME} PRIVATE
 )
 
 target_compile_definitions(${PROJECT_NAME} PRIVATE
-    THRESHOLD_VERSION_STR="0.3.23-temporal-r23"
+    THRESHOLD_VERSION_STR="0.0.2"
     WIN32_LEAN_AND_MEAN
     NOMINMAX
 )

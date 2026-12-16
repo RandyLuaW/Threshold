@@ -716,8 +716,8 @@ namespace Portal::RemoteCellLite
 					a_outRoot = obj->AsNode();
 				}
 			}
-			if (!a_outRoot && !REL::Module::IsAE() && !REL::Module::IsVR()) {
-				static REL::Relocation<RE::NiNode**> s_lodRoot{ REL::ID(516928) };
+			if (!a_outRoot && !REL::Module::IsVR()) {
+				static REL::Relocation<RE::NiNode**> s_lodRoot{ REL::RelocationID(516928, 403439) };
 				if (s_lodRoot.get() && *s_lodRoot.get()) {
 					a_outRoot = *s_lodRoot.get();
 				}
@@ -726,21 +726,21 @@ namespace Portal::RemoteCellLite
 				a_outLand = a_outRoot->GetObjectByName("LandLOD");
 				a_outRef = a_outRoot->GetObjectByName("DistantRefLOD");
 			}
-			if (!REL::Module::IsAE() && !REL::Module::IsVR()) {
+			if (!REL::Module::IsVR()) {
 				if (!a_outLand) {
-					static REL::Relocation<RE::NiAVObject**> s_landLOD{ REL::ID(516174) };
+					static REL::Relocation<RE::NiAVObject**> s_landLOD{ REL::RelocationID(516174, 402325) };
 					if (s_landLOD.get()) {
 						a_outLand = *s_landLOD.get();
 					}
 				}
 				if (!a_outRef) {
-					static REL::Relocation<RE::NiAVObject**> s_refLOD{ REL::ID(516173) };
+					static REL::Relocation<RE::NiAVObject**> s_refLOD{ REL::RelocationID(516173, 402324) };
 					if (s_refLOD.get()) {
 						a_outRef = *s_refLOD.get();
 					}
 				}
 				if (!a_outTree) {
-					static REL::Relocation<RE::NiAVObject**> s_treeLOD{ REL::ID(516170) };
+					static REL::Relocation<RE::NiAVObject**> s_treeLOD{ REL::RelocationID(516170, 402321) };
 					if (s_treeLOD.get()) {
 						a_outTree = *s_treeLOD.get();
 					}
@@ -2203,10 +2203,10 @@ namespace Portal::RemoteCellLite
 
 			explicit ScopedExteriorFogClipBypass(bool a_enable) noexcept
 			{
-				if (!a_enable || REL::Module::IsAE() || REL::Module::IsVR()) {
+				if (!a_enable || REL::Module::IsVR()) {
 					return;
 				}
-				static REL::Relocation<float*> s_fogClipSq{ REL::ID(527669) };
+				static REL::Relocation<float*> s_fogClipSq{ REL::RelocationID(527669, 414583) };
 				if (float* p = s_fogClipSq.get(); p && *p > 0.0f) {
 					ptr = p;
 					saved = *p;
@@ -2544,9 +2544,9 @@ namespace Portal::RemoteCellLite
 					logger::warn("[RemoteCell] ActorCull prologue/offset mismatch; merged actors may rely on RenderPlayerViewHook alone");
 				}
 			}
-			// 4. M4f: PortalGraphSyncHook (SE 18683 prologue, fallback SE 18952+0x18E call site)
-			if (!REL::Module::IsAE() && !REL::Module::IsVR()) {
-				REL::Relocation<std::uintptr_t> target{ REL::ID(18683) };
+			// 4. M4f: PortalGraphSyncHook (SE 18683 / AE 19165 prologue, fallback SE 18952+0x18E / AE 19366+0x1BA)
+			if (!REL::Module::IsVR()) {
+				REL::Relocation<std::uintptr_t> target{ REL::RelocationID(18683, 19165) };
 				static constexpr std::uint8_t   kAddObjPrologue[20] = {
                     0x44, 0x88, 0x4C, 0x24, 0x20,  // mov [rsp+20h], r9b
                     0x44, 0x88, 0x44, 0x24, 0x18,  // mov [rsp+18h], r8b
@@ -2569,13 +2569,13 @@ namespace Portal::RemoteCellLite
 					}
 				}
 				if (!installed) {
-					REL::Relocation<std::uintptr_t> site{ REL::ID(18952), 0x18E };
+					REL::Relocation<std::uintptr_t> site{ REL::RelocationID(18952, 19366), REL::Relocate(0x18E, 0x1BA) };
 					if (Hooks::VerifyCall(site.address(), REL::RelocationID(18683, 19165), "remote: portal graph job sync")) {
 						PortalGraphJobCallHook::func = SKSE::GetTrampoline().write_call<5>(site.address(), PortalGraphJobCallHook::Thunk);
 						g_portalGraphSyncMode = "callsite";
 						installed = true;
 					} else {
-						logger::warn("[RemoteCell] PortalGraphSync hook mismatch on both 18683 prologue and 18952+0x18E");
+						logger::warn("[RemoteCell] PortalGraphSync hook mismatch on both prologue and fallback call site");
 					}
 				}
 			}
@@ -4294,8 +4294,8 @@ namespace Portal::RemoteCellLite
 			GridReadyHook::func = trampoline.write_call<5>(gridReadySite.address(), GridReadyHook::Thunk);
 			g_gridReadyHooked = true;
 		}
-		// SE 1.5.97 verified LoadCell(13620) / GetLand(18513) / LoadVertices(18331).
-		g_exteriorSupported = (!REL::Module::IsAE() && !REL::Module::IsVR() && g_gridReadyHooked);
+		// SE/AE LoadCell(13620/13718) / WorldSpace::LoadCell(20026/20460) / GetLand(18513/18970) / LoadVertices(18331/18747).
+		g_exteriorSupported = (!REL::Module::IsVR() && g_gridReadyHooked);
 
 		InstallM2RenderAndCullHooks();
 
@@ -4597,19 +4597,19 @@ namespace Portal::RemoteCellLite
 		auto*      worldGraph = worldScene ? worldScene->GetRuntimeData().portalGraph : nullptr;
 		const auto worldLights = LightScene::WorldLights();
 
-		// SE 1.5.97 verified IDs (guarded by ExteriorSupported()):
-		//   13620: TESDataHandler::LoadCell(dh, x, y, ws, allowCreate) -- used only with allowCreate=false to peek cellMap
-		//   20026: TESWorldSpace::LoadCell(ws, x, y) -- authoritative exterior cell loader (creates missing cells, iterates
+		// SE/AE IDs (guarded by ExteriorSupported()):
+		//   13620/13718: TESDataHandler::LoadCell(dh, x, y, ws, allowCreate) -- used only with allowCreate=false to peek cellMap
+		//   20026/20460: TESWorldSpace::LoadCell(ws, x, y) -- authoritative exterior cell loader (creates missing cells, iterates
 		//          worldSpace->sourceFiles from Skyrim.esm through all plugins, loads temp REFRs + LAND, sets 0x10 cleanly)
-		//   18513: TESObjectCELL::GetLand(cell)
-		//   18331: TESObjectLAND::LoadVertices(land, load, build3D)
-		// NOTE: Never call TESObjectCELL::LoadTempData (SE 18637) directly on cold exterior cell stubs: stubs created by
+		//   18513/18970: TESObjectCELL::GetLand(cell)
+		//   18331/18747: TESObjectLAND::LoadVertices(land, load, build3D)
+		// NOTE: Never call TESObjectCELL::LoadTempData (SE 18637 / AE 19111) directly on cold exterior cell stubs: stubs created by
 		// late patch plugins only list that patch in cell->sourceFiles (omitting Skyrim.esm) yet still set cellFlags |= 0x10,
-		// poisoning TESWorldSpace::LoadCell (SE 20026) into skipping Skyrim.esm static buildings even after walking outside.
-		REL::Relocation<RE::TESObjectCELL* (*)(RE::TESDataHandler*, std::int16_t, std::int16_t, RE::TESWorldSpace*, bool)> peekCell{ REL::ID(13620) };
-		REL::Relocation<RE::TESObjectCELL* (*)(RE::TESWorldSpace*, std::int16_t, std::int16_t)>                            wsLoadCell{ REL::ID(20026) };
-		REL::Relocation<RE::TESObjectLAND* (*)(RE::TESObjectCELL*)>                                                        getLand{ REL::ID(18513) };
-		REL::Relocation<bool (*)(RE::TESObjectLAND*, bool, bool)>                                                          loadVertices{ REL::ID(18331) };
+		// poisoning TESWorldSpace::LoadCell into skipping Skyrim.esm static buildings even after walking outside.
+		REL::Relocation<RE::TESObjectCELL* (*)(RE::TESDataHandler*, std::int16_t, std::int16_t, RE::TESWorldSpace*, bool)> peekCell{ REL::RelocationID(13620, 13718) };
+		REL::Relocation<RE::TESObjectCELL* (*)(RE::TESWorldSpace*, std::int16_t, std::int16_t)>                            wsLoadCell{ REL::RelocationID(20026, 20460) };
+		REL::Relocation<RE::TESObjectLAND* (*)(RE::TESObjectCELL*)>                                                        getLand{ REL::RelocationID(18513, 18970) };
+		REL::Relocation<bool (*)(RE::TESObjectLAND*, bool, bool)>                                                          loadVertices{ REL::RelocationID(18331, 18747) };
 		REL::Relocation<void (*)(RE::TESObjectCELL*, RE::NiNode*)>                                                         attachCell{ REL::RelocationID(18518, 18976) };
 		REL::Relocation<std::uint8_t (*)(RE::TESObjectCELL*, bool)>                                                        finishAttach{ REL::RelocationID(18594, 19063) };
 		REL::Relocation<void (*)(RE::TESObjectCELL*, bool)>                                                                attachRefLights{ REL::RelocationID(18590, 19059) };
@@ -6291,8 +6291,8 @@ namespace Portal::RemoteCellLite
 				const float lodMaxDist = std::max(landStats.maxDist, refStats.maxDist);
 				float       fogClipVal = -1.0f;
 				float       camFarVal = -1.0f;
-				if (!REL::Module::IsAE() && !REL::Module::IsVR()) {
-					static REL::Relocation<const float*> s_fogClipSq{ REL::ID(527669) };
+				if (!REL::Module::IsVR()) {
+					static REL::Relocation<const float*> s_fogClipSq{ REL::RelocationID(527669, 414583) };
 					if (s_fogClipSq.get() && *s_fogClipSq >= 0.0f) {
 						fogClipVal = std::sqrt(*s_fogClipSq);
 					}

@@ -1,23 +1,49 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <config xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://qconsulting.ca/fo3/ModConfig5.0.xsd">
-  <moduleName>Threshold 0.0.1 - Skyrim SE 1.5.97</moduleName>
+  <moduleName>Threshold 0.0.2</moduleName>
   <requiredInstallFiles>
-    <folder source="core" destination="SKSE\Plugins" priority="0"/>
-    <folder source="licenses" destination="licenses" priority="0"/>
-    <file source="readme\Threshold-README.txt" destination="Threshold-README.txt" priority="0"/>
+    <file source="core/SKSE/Plugins/Threshold.ini" destination="SKSE\Plugins\Threshold.ini" priority="0" />
+    <file source="readme/Threshold-README.txt" destination="Threshold-README.txt" priority="0" />
+    <folder source="licenses" destination="licenses" priority="0" />
   </requiredInstallFiles>
   <installSteps order="Explicit">
+    <installStep name="Game runtime">
+      <optionalFileGroups order="Explicit">
+        <group name="Which build does your game need?" type="SelectExactlyOne">
+          <plugins order="Explicit">
+            <plugin name="Skyrim SE 1.5.97 and AE 1.6.x">
+              <description>Use this unless you are on AE 1.7.x. Built against the unpatched CommonLibSSE-NG baseline (Address Library format 1 &amp; 2). Core SE 1.5.97 behavior is verified on the 0.0.1/R23 baseline; AE 1.6.x support is experimental and NOT verified in game. Requires LoadingFlow 1.4.0+ (Companion API v1).</description>
+              <conditionFlags>
+                <flag name="runtimeStable">On</flag>
+              </conditionFlags>
+              <typeDescriptor>
+                <type name="Recommended" />
+              </typeDescriptor>
+            </plugin>
+            <plugin name="Skyrim AE 1.7.x (experimental)">
+              <description>For Skyrim AE 1.7.99 / 1.7.104+ runtimes (Address Library format 5). Built against the patched CommonLibSSE-NG that supports runtime version 7. Experimental — NOT verified in game. Requires LoadingFlow 1.4.0+ (AE 1.7.x build).</description>
+              <conditionFlags>
+                <flag name="runtime17">On</flag>
+              </conditionFlags>
+              <typeDescriptor>
+                <type name="Optional" />
+              </typeDescriptor>
+            </plugin>
+          </plugins>
+        </group>
+      </optionalFileGroups>
+    </installStep>
     <installStep name="Menu language / 菜单语言">
       <optionalFileGroups order="Explicit">
         <group name="English is built in / 默认内置英文" type="SelectAny">
           <plugins order="Explicit">
             <plugin name="Simplified Chinese / 简体中文">
-              <description>Installs SKSE\Plugins\Threshold_Lang.ini for the optional SKSE Menu Framework 3 panel (Threshold / Settings). Leave unchecked for English. Requires LoadingFlow 1.4.0+ (Companion API v1) installed separately.&#10;勾选后安装可选的简体中文菜单翻译（在 SKSE Menu Framework 3 中打开 Threshold → 设置）。需另行安装支持 Companion API v1 的 LoadingFlow 1.4.0+。</description>
+              <description>Installs SKSE\Plugins\Threshold_Lang.ini for the optional SKSE Menu Framework 3 panel (Threshold -&gt; Settings). Leave unchecked for built-in English. Logs stay English.&#10;勾选后安装可选的简体中文菜单翻译（在 SKSE Menu Framework 3 中打开 Threshold → 设置）。默认内置英文，日志固定为英文。</description>
               <conditionFlags>
                 <flag name="thresholdZh">On</flag>
               </conditionFlags>
               <typeDescriptor>
-                <type name="Optional"/>
+                <type name="Optional" />
               </typeDescriptor>
             </plugin>
           </plugins>
@@ -29,10 +55,26 @@
     <patterns>
       <pattern>
         <dependencies>
-          <flagDependency flag="thresholdZh" value="On"/>
+          <flagDependency flag="runtimeStable" value="On" />
         </dependencies>
         <files>
-          <folder source="lang_zh" destination="SKSE\Plugins" priority="0"/>
+          <file source="dll_se16/SKSE/Plugins/Threshold.dll" destination="SKSE\Plugins\Threshold.dll" priority="0" />
+        </files>
+      </pattern>
+      <pattern>
+        <dependencies>
+          <flagDependency flag="runtime17" value="On" />
+        </dependencies>
+        <files>
+          <file source="dll_ae17/SKSE/Plugins/Threshold.dll" destination="SKSE\Plugins\Threshold.dll" priority="0" />
+        </files>
+      </pattern>
+      <pattern>
+        <dependencies>
+          <flagDependency flag="thresholdZh" value="On" />
+        </dependencies>
+        <files>
+          <file source="lang_zh/SKSE/Plugins/Threshold_Lang.ini" destination="SKSE\Plugins\Threshold_Lang.ini" priority="0" />
         </files>
       </pattern>
     </patterns>

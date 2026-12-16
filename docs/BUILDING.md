@@ -8,9 +8,11 @@
 
 - **OS:** Windows 10 / 11 (x64)
 - **Compiler:** Visual Studio 2022 (MSVC x64 toolset, C++23 support)
-- **Build system:** CMake 3.21 or newer
+- **Build system:** CMake 3.21 or newer (Visual Studio 17 2022 generator or `Ninja Multi-Config`)
 - **Dependencies:**
-  - [CommonLibSSE-NG](https://github.com/CharmedBaryon/CommonLibSSE-NG) configured for Skyrim SE 1.5.97 with static CRT (`/MT`)
+  - [CommonLibSSE-NG](https://github.com/CharmedBaryon/CommonLibSSE-NG) built with static CRT (`/MT`):
+    - Unpatched multi-runtime baseline (`SE 1.5.97 + AE 1.6.x`, Address Library format 1 & 2)
+    - Patched AE 1.7.x build (`Runtime::AE` for version `1.7.x` + Address Library format 5 dense table support)
   - `spdlog` (required by CommonLibSSE-NG and the offline test executables)
   - Windows SDK (`d3d11.lib`, `dxguid.lib`)
 
@@ -18,17 +20,31 @@
 
 ## Configure & Build
 
-Open an **x64 Native Tools Command Prompt for VS 2022** (or run `vcvars64.bat`), then execute:
+Open an **x64 Native Tools Command Prompt for VS 2022** (or run `vcvars64.bat`), then build one or both runtime targets from the same source tree.
+
+### 1. SE 1.5.97 + AE 1.6.x Build
 
 ```bat
-cmake -S . -B build -G "Visual Studio 17 2022" -A x64 ^
-  -DCommonLibSSE_DIR="<path-to-CommonLibSSEConfig.cmake-dir>" ^
+cmake -S . -B build -G "Ninja Multi-Config" ^
+  -DCommonLibSSE_DIR="<path-to-clib-multi>/lib/cmake/CommonLibSSE" ^
   -DCMAKE_PREFIX_PATH="<path-to-spdlog-install-prefix>"
 
 cmake --build build --config Release --target Threshold
 ```
 
-The compiled plugin is written to `build/Release/Threshold.dll`.
+Output: `build/Release/Threshold.dll`.
+
+### 2. AE 1.7.x Build (Address Library format 5)
+
+```bat
+cmake -S . -B build_17 -G "Ninja Multi-Config" ^
+  -DCommonLibSSE_DIR="<path-to-clib-17>/lib/cmake/CommonLibSSE" ^
+  -DCMAKE_PREFIX_PATH="<path-to-spdlog-install-prefix>"
+
+cmake --build build_17 --config Release --target Threshold
+```
+
+Output: `build_17/Release/Threshold.dll`.
 
 Optional flag:
 
@@ -46,4 +62,4 @@ build\Release\PortalMenuTest.exe Threshold.ini i18n\zh-CN\Threshold_Lang.ini
 ```
 
 - `MotionReadbackTest` validates the D3D11 motion-vector staging readback, sampling window state machine, and routing logic across WARP and hardware devices.
-- `PortalMenuTest` validates INI parsing, atomic save/backup (`Threshold.ini.bak`), conflict detection, draft clamping, and language-file loading.
+- `PortalMenuTest` validates INI parsing, atomic save/backup (`Threshold.ini.bak`), conflict detection, draft clamping, and language-file loading. (Note: `PortalMenuTest` creates its scratch folder under `dev/LoadingFlowPortal/build` relative to the current working directory.)
