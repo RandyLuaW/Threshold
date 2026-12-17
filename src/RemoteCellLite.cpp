@@ -3987,8 +3987,11 @@ namespace Portal::RemoteCellLite
 			if (!a_tes) {
 				return nullptr;
 			}
-			// CommonLibSSE-NG (SKYRIM_SUPPORT_AE) places TES::worldSpace at +0x148, while SE 1.5.97 has it at +0x140.
-			const std::uintptr_t off = REL::Relocate<std::uintptr_t>(0x140, 0x148);
+			// TES::worldSpace is at +0x140 on SE 1.5.97 and AE < 1.6.1130, and at +0x148 on AE >= 1.6.1130.
+			const std::uintptr_t off =
+				(REL::Module::IsAE() && REL::Module::get().version() >= REL::Version{ 1, 6, 1130, 0 })
+					? 0x148u
+					: 0x140u;
 			return *reinterpret_cast<RE::TESWorldSpace* const*>(reinterpret_cast<const std::uint8_t*>(a_tes) + off);
 		}
 

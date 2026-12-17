@@ -2,7 +2,7 @@
 <fomod>
   <Name>Threshold</Name>
   <Author>RandyLua</Author>
-  <Version>0.0.3</Version>
-  <Description>Experimental live doorways and background cell preloading for Skyrim SE 1.5.97 (verified), AE 1.6.x (experimental, unverified), and AE 1.7.x (experimental, unverified). Adds rewritten doorway clipping, interior NPC doorway visibility, DIAL_NAT weather preview matching, and Open Shaders 2.27 lighting support. Requires LoadingFlow 1.4.0+ (Companion API v1).</Description>
+  <Version>0.0.4</Version>
+  <Description>Experimental live doorways and background cell preloading for Skyrim SE 1.5.97 (verified), AE 1.6.x (experimental, unverified), and AE 1.7.x (experimental, unverified). Hotfix 0.0.4 resolves AE 1.6.1130+ (including 1.6.1170 / 1.7.x) RendererData::depthStencils and TES::worldSpace offset crashes and fixes a D3D11 CreateVertexShader vtable re-hook cycle with shader mods. Requires LoadingFlow 1.4.0+ (Companion API v1).</Description>
   <Website>https://github.com/RandyLuaW/Threshold</Website>
 </fomod>

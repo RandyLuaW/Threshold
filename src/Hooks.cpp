@@ -40,14 +40,42 @@ namespace Portal::Hooks
 			return { base, base + nt->OptionalHeader.SizeOfImage };
 		}
 
+		[[nodiscard]] bool IsReadableMemory(std::uintptr_t a_addr, std::size_t a_size) noexcept
+		{
+			if (!a_addr || !a_size) {
+				return false;
+			}
+			MEMORY_BASIC_INFORMATION info{};
+			if (!::VirtualQuery(reinterpret_cast<LPCVOID>(a_addr), &info, sizeof(info))) {
+				return false;
+			}
+			if (info.State != MEM_COMMIT) {
+				return false;
+			}
+			const DWORD protect = info.Protect & 0xFFu;
+			if (protect == PAGE_NOACCESS || (info.Protect & PAGE_GUARD) != 0) {
+				return false;
+			}
+			const auto regionBegin = reinterpret_cast<std::uintptr_t>(info.BaseAddress);
+			const auto regionEnd = regionBegin + info.RegionSize;
+			return a_addr >= regionBegin && a_size <= regionEnd - a_addr;
+		}
+
 		[[nodiscard]] std::uintptr_t FollowJumps(std::uintptr_t a_target)
 		{
 			for (int hop = 0; hop < 4; ++hop) {
+				if (!IsReadableMemory(a_target, 6)) {
+					break;
+				}
 				const auto* code = reinterpret_cast<const std::uint8_t*>(a_target);
 				if (code[0] == 0xFF && code[1] == 0x25) {
 					std::int32_t disp = 0;
 					std::memcpy(&disp, code + 2, sizeof(disp));
-					a_target = *reinterpret_cast<const std::uintptr_t*>(a_target + 6 + disp);
+					const auto slot = a_target + 6 + disp;
+					if (!IsReadableMemory(slot, sizeof(std::uintptr_t))) {
+						break;
+					}
+					a_target = *reinterpret_cast<const std::uintptr_t*>(slot);
 				} else if (code[0] == 0xE9) {
 					std::int32_t rel = 0;
 					std::memcpy(&rel, code + 1, sizeof(rel));
@@ -61,6 +89,9 @@ namespace Portal::Hooks
 
 		[[nodiscard]] std::string HexBytes(std::uintptr_t a_addr, std::size_t a_count)
 		{
+			if (!IsReadableMemory(a_addr, a_count)) {
+				return "unreadable";
+			}
 			const auto* code = reinterpret_cast<const std::uint8_t*>(a_addr);
 			std::string out;
 			for (std::size_t i = 0; i < a_count; ++i) {
@@ -118,7 +149,10 @@ namespace Portal::Hooks
 			} else if (code[0] == 0xFF && code[1] == 0x25) {
 				std::int32_t disp = 0;
 				std::memcpy(&disp, code + 2, sizeof(disp));
-				extra = ModuleOf(*reinterpret_cast<const std::uintptr_t*>(a_site + 6 + disp));
+				const auto slot = a_site + 6 + disp;
+				if (IsReadableMemory(slot, sizeof(std::uintptr_t))) {
+					extra = ModuleOf(*reinterpret_cast<const std::uintptr_t*>(slot));
+				}
 			}
 			logger::error("[Hooks] {}: expected 0xE8 call at 0x{:X}, found [{}] ({})",
 				a_what, a_site, HexBytes(a_site, 8), extra);

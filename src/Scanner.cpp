@@ -311,7 +311,7 @@ namespace Portal::Scanner
 			constexpr float kExtCloseAlwaysAttachDist = 300.0f;
 			std::vector<DoorCandidate> candidates;
 
-			tes->ForEachReferenceInRange(a_player, scanRadius + 96.0f, [&](RE::TESObjectREFR* a_ref) {
+			const auto visitRef = [&](RE::TESObjectREFR* a_ref) -> RE::BSContainer::ForEachResult {
 				if (!a_ref) {
 					return RE::BSContainer::ForEachResult::kContinue;
 				}
@@ -408,7 +408,34 @@ namespace Portal::Scanner
 					candidates.push_back(DoorCandidate{ a_ref, nullptr, a_ref->GetFormID(), horizDist, dot, true, ws, gx, gy });
 				}
 				return RE::BSContainer::ForEachResult::kContinue;
-			});
+			};
+
+			// Walk interiorCell (+0xC0) or attached gridCells (+0x78) directly instead of calling
+			// RE::TES::ForEachReferenceInRange, which reads TES::worldSpace at +0x140 (SE layout)
+			// in multi-runtime CommonLibSSE-NG builds and crashes on AE 1.6.1130+ (worldSpace at +0x148).
+			const float queryRadius = scanRadius + 96.0f;
+			if (tes->interiorCell) {
+				tes->interiorCell->ForEachReferenceInRange(pos, queryRadius, visitRef);
+			} else if (tes->gridCells && tes->gridCells->cells &&
+			           tes->gridCells->length > 0 && tes->gridCells->length <= 64) {
+				const float         xMin = pos.x - queryRadius;
+				const float         xMax = pos.x + queryRadius;
+				const float         yMin = pos.y - queryRadius;
+				const float         yMax = pos.y + queryRadius;
+				const std::uint32_t total = tes->gridCells->length * tes->gridCells->length;
+				for (std::uint32_t i = 0; i < total; ++i) {
+					auto* cell = tes->gridCells->cells[i];
+					if (!cell || !cell->IsAttached()) {
+						continue;
+					}
+					if (const auto* coords = cell->GetCoordinates()) {
+						if (coords->worldX < xMax && (coords->worldX + 4096.0f) > xMin &&
+						    coords->worldY < yMax && (coords->worldY + 4096.0f) > yMin) {
+							cell->ForEachReferenceInRange(pos, queryRadius, visitRef);
+						}
+					}
+				}
+			}
 
 			if (candidates.empty()) {
 				return std::nullopt;

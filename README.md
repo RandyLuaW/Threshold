@@ -23,7 +23,7 @@
 
 No `.esp`, `.esm`, or `.esl` plugin is added, no game records are edited, and nothing is written into your save file. If a destination is not ready yet or a door is ineligible, Threshold yields cleanly to LoadingFlow's normal transition path.
 
-> **Experimental early release (`0.0.3`):** Core gameplay — including the rewritten doorway clipping pipeline, interior NPC doorway visibility, `DIAL_NAT.esp` exterior weather preview matching, and Open Shaders `2.27.0.0` exterior feature-buffer support — was verified in game on Skyrim SE 1.5.97. **AE 1.6.x and AE 1.7.x support is experimental and has NOT been verified in game** (derived from static binary, PDB, and Address Library analysis). Back up your saves before testing.
+> **Experimental early release (`0.0.4`):** Core gameplay — including the rewritten doorway clipping pipeline, interior NPC doorway visibility, `DIAL_NAT.esp` exterior weather preview matching, and Open Shaders `2.27.0.0` exterior feature-buffer support — was verified in game on Skyrim SE 1.5.97. Hotfix `0.0.4` fixes AE `1.6.1130+` (`1.6.1170` / `1.7.x`) `RendererData::depthStencils` and `TES::worldSpace` layout crashes as well as a D3D11 `CreateVertexShader` vtable re-hook recursion with shader mods. **AE 1.6.x and AE 1.7.x support remains experimental and has NOT been verified in game** (derived from static binary, PDB, and Address Library analysis). Back up your saves before testing.
 
 ---
 
@@ -44,7 +44,7 @@ No `.esp`, `.esm`, or `.esl` plugin is added, no game records are edited, and no
 Read these boundaries before installing:
 
 - **It is not a zero-cost open-world conversion.** Skyrim still separates interiors, Tamriel, and the five walled cities into discrete cells and worldspaces. Preloading moves work earlier in time; if you sprint up to a cold door and activate it immediately before preloading finishes, Threshold yields to LoadingFlow's normal transition.
-- **It does not support Skyrim VR.** Release `0.0.3` ships two runtime builds inside one FOMOD archive: **SE 1.5.97 + AE 1.6.x** (`Address Library` format 1 & 2) and **AE 1.7.x** (`Address Library` format 5, experimental). **AE 1.6.x and AE 1.7.x have NOT been verified in game.**
+- **It does not support Skyrim VR.** Release `0.0.4` ships two runtime builds inside one FOMOD archive: **SE 1.5.97 + AE 1.6.x** (`Address Library` format 1 & 2) and **AE 1.7.x** (`Address Library` format 5, experimental). **AE 1.6.x and AE 1.7.x have NOT been verified in game.**
 - **It does not bundle LoadingFlow or SKSE Menu Framework 3.** Both are separate mods. Threshold stays safely dormant if `LoadingFlow.dll` (`1.4.0+`, Companion API v1) is missing.
 - **It does not handle every teleport in the game.** Scripted `MoveTo` activators, trigger volumes, locked doors, and non-reciprocal or excluded transitions are left untouched for the engine / LoadingFlow.
 
@@ -67,12 +67,12 @@ No `.esp` / `.esm` / `.esl` file is used, so load order is unaffected.
 ## Quick Start
 
 1. Install **LoadingFlow 1.4.0+** (matching your game runtime) and verify it loads normally.
-2. Remove any older `Threshold` installation before upgrading, then install the **Threshold 0.0.3** FOMOD archive with Mod Organizer 2 or Vortex:
+2. Remove any older `Threshold` installation before upgrading, then install the **Threshold 0.0.4** FOMOD archive with Mod Organizer 2 or Vortex:
    - Choose **Skyrim SE 1.5.97 and AE 1.6.x** unless you are on **AE 1.7.x**.
    - English is built in; optionally tick **Simplified Chinese** to include `SKSE/Plugins/Threshold_Lang.ini`.
 3. Launch the game through SKSE64.
 4. Open `Documents/My Games/Skyrim Special Edition/SKSE/Threshold.log` and confirm you see:
-   - `Threshold v0.0.3 initializing` on the first line, and
+   - `Threshold v0.0.4 initializing` on the first line, and
    - `[Bridge] Bound LoadingFlow.dll Companion API v1` and `[Init] Threshold M2 active` after data load.
 5. *(Optional)* Open **Threshold → Settings** in SKSE Menu Framework 3 to inspect connection status or adjust distances, routes, and door opening speed. Changes apply when you move away from active doors; advanced INI flags (including `bEnabled`) require a game restart.
 

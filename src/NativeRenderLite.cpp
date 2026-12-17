@@ -117,6 +117,24 @@ namespace Portal::NativeRenderLite
 			return data ? reinterpret_cast<ID3D11DeviceContext*>(data->context) : nullptr;
 		}
 
+		[[nodiscard]] const RE::BSGraphics::DepthStencilData* MainDepthStencilData(
+			const RE::BSGraphics::RendererData* a_data) noexcept
+		{
+			if (!a_data) {
+				return nullptr;
+			}
+			static_assert(offsetof(RE::BSGraphics::RendererData, depthStencils) == 0x1FA8);
+			// AE 1.6.1130+ appended two RenderTargetData entries (+0x60), shifting depthStencils from
+			// RendererData+0x1FA8 to +0x2008 (verified via Address Library ID 411420 across 1.6.317..1.7.104).
+			const std::uintptr_t off =
+				(REL::Module::IsAE() && REL::Module::get().version() >= REL::Version{ 1, 6, 1130, 0 })
+					? 0x2008u
+					: 0x1FA8u;
+			const auto* table = reinterpret_cast<const RE::BSGraphics::DepthStencilData*>(
+				reinterpret_cast<const std::byte*>(a_data) + off);
+			return &table[RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN];
+		}
+
 		[[nodiscard]] ID3D11Device* DrawingDevice() noexcept
 		{
 			ID3D11Device* dev = nullptr;
@@ -1585,8 +1603,8 @@ namespace Portal::NativeRenderLite
 				return false;
 			}
 			auto* ctx = reinterpret_cast<ID3D11DeviceContext*>(data->context);
-			auto* mainTex2D = reinterpret_cast<ID3D11Texture2D*>(
-				data->depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN].texture);
+			const auto* mainDS = MainDepthStencilData(data);
+			auto* mainTex2D = mainDS ? reinterpret_cast<ID3D11Texture2D*>(mainDS->texture) : nullptr;
 			auto* mainRes = reinterpret_cast<ID3D11Resource*>(mainTex2D);
 			if (!ctx || !mainTex2D) {
 				return false;
@@ -1946,18 +1964,17 @@ namespace Portal::NativeRenderLite
 			if (!slots || slots[kCreateVertexShaderSlot] == reinterpret_cast<void*>(&CreateVertexShaderHook)) {
 				return;
 			}
-			DeviceTable* found = nullptr;
-			for (auto& t : g_deviceTables) {
+			for (const auto& t : g_deviceTables) {
 				if (t.slots == slots) {
-					found = &t;
-					break;
+					// Already installed on this vtable (e.g. during Pre-D3D IAT hook); another mod wrapped
+					// slot 12 later. Never overwrite our saved original or re-patch, which creates a
+					// self-recursive call cycle and instant stack overflow (0xC00000FD).
+					return;
 				}
 			}
-			if (!found) {
-				found = &g_deviceTables.emplace_back();
-				found->slots = slots;
-			}
-			found->createVertexShader = reinterpret_cast<CreateVertexShader_t>(slots[kCreateVertexShaderSlot]);
+			auto& entry = g_deviceTables.emplace_back();
+			entry.slots = slots;
+			entry.createVertexShader = reinterpret_cast<CreateVertexShader_t>(slots[kCreateVertexShaderSlot]);
 			REL::safe_write(reinterpret_cast<std::uintptr_t>(&slots[kCreateVertexShaderSlot]),
 				reinterpret_cast<std::uintptr_t>(&CreateVertexShaderHook));
 			static std::atomic<bool> s_loggedDevHook{ false };
@@ -3816,7 +3833,11 @@ namespace Portal::NativeRenderLite
 				return false;
 			}
 			const auto& mainRT = data->renderTargets[dstIdx];
-			const auto& mainDS = data->depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN];
+			const auto* mainDSPtr = MainDepthStencilData(data);
+			if (!mainDSPtr) {
+				return false;
+			}
+			const auto& mainDS = *mainDSPtr;
 			auto*       rtv = reinterpret_cast<ID3D11RenderTargetView*>(mainRT.RTV);
 			auto*       depthSRV = reinterpret_cast<ID3D11ShaderResourceView*>(mainDS.depthSRV);
 			auto*       rtTex = reinterpret_cast<ID3D11Texture2D*>(mainRT.texture);
@@ -4055,7 +4076,8 @@ namespace Portal::NativeRenderLite
 				auto* data = RE::BSGraphics::Renderer::GetRendererData();
 				if (!data) return;
 				auto* ctx = reinterpret_cast<ID3D11DeviceContext*>(data->context);
-				auto* mainDepth = reinterpret_cast<ID3D11Texture2D*>(data->depthStencils[RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN].texture);
+				const auto* mainDS = MainDepthStencilData(data);
+				auto* mainDepth = mainDS ? reinterpret_cast<ID3D11Texture2D*>(mainDS->texture) : nullptr;
 				if (!ctx || !mainDepth || ctx->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) return;
 				ComPtr<ID3D11DepthStencilView> bound;
 				ctx->OMGetRenderTargets(0, nullptr, bound.GetAddressOf());

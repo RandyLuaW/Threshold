@@ -2,6 +2,21 @@
 
 All notable changes to **Threshold** are documented in this file.
 
+## [0.0.4] — 2026-12-17
+
+AE 1.6.1130+ (1.6.1170 / 1.7.x) and shader-mod compatibility hotfix (SE 1.5.97 verified baseline; AE 1.6.x and AE 1.7.x experimental / NOT verified in game).
+
+- **Fixed `ID3D11Device::CreateVertexShader` vtable re-hook recursion (`NativeRenderLite.cpp`):**
+  - Guarded `HookDeviceCreateVertexShader` so an already-registered vtable is never overwritten during `kDataLoaded` when another graphics mod (Community Shaders, ENB, ReShade, upscalers, overlays) wraps slot 12 after `D3D11CreateDeviceAndSwapChain`, preventing a self-recursive call cycle and `0xC00000FD` stack-overflow crash.
+- **Fixed AE 1.6.1130+ `RendererData::depthStencils` `+0x60` offset shift (`NativeRenderLite.cpp`):**
+  - Added version-aware `MainDepthStencilData()` resolving `depthStencils[kMAIN]` at `RendererData + 0x2008` on AE `1.6.1130+` (including `1.6.1170` and `1.7.x`) vs. `+0x1FA8` on SE `1.5.97` and AE `< 1.6.1130` (verified across 14 Address Library databases via ID `411420`), fixing misread depth texture/SRV pointers during main-target checks and doorway atmosphere passes.
+- **Fixed AE 1.6.1130+ `TES::worldSpace` offset crash during door scanning (`Scanner.cpp`, `RemoteCellLite.cpp`):**
+  - Replaced `RE::TES::ForEachReferenceInRange` in `Scanner.cpp` with direct traversal of `tes->interiorCell` (`+0xC0`) and attached `tes->gridCells` (`+0x78`), eliminating a multi-runtime CommonLibSSE-NG crash where `[TES + 0x140]` was passed to `TESWorldSpace::GetSkyCell` on AE `1.6.1130+` (where `worldSpace` lives at `+0x148`).
+  - Updated `TesWorldSpace()` in `RemoteCellLite.cpp` to switch on `version >= 1.6.1130` (`+0x148` vs. `+0x140`) so AE `1.6.353`–`1.6.640` also read the correct offset.
+- **Hardened startup trampoline allocation and hook-chain inspection (`main.cpp`, `Hooks.cpp`):**
+  - Moved `SKSE::AllocTrampoline(2048)` from `kDataLoaded` to `SKSEPluginLoad` so branch-pool memory is reserved early, and added runtime version anchors to `Threshold.log`.
+  - Added `VirtualQuery` readability guards in `Hooks::FollowJumps`, `HexBytes`, and `VerifyCall` before dereferencing external jump stubs.
+
 ## [0.0.3] — 2026-12-16
 
 Major internal pipeline refresh (SE 1.5.97 verified in game; AE 1.6.x and AE 1.7.x experimental / unverified) inside a single multi-runtime FOMOD installer.

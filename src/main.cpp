@@ -51,6 +51,7 @@ namespace
 			break;
 		}
 		case SKSE::MessagingInterface::kDataLoaded: {
+			logger::info("[Init] kDataLoaded begin (runtime={})", REL::Module::get().version().string());
 			Portal::Config::Load();
 			Portal::MotionProbe::Configure(Portal::Config::Get().enabled && Portal::Config::Get().gpuMotionProbe, Portal::Config::Get().verboseLog);
 			if (!Portal::Config::Get().enabled) {
@@ -64,7 +65,6 @@ namespace
 				return;
 			}
 			Portal::WeatherPreview::Initialize();
-			SKSE::AllocTrampoline(2048);
 			if (!Portal::RemoteCellLite::InstallHooks() ||
 				!Portal::SeamlessTravel::InstallHooks() ||
 				!Portal::Scanner::InstallHooks()) {
@@ -99,7 +99,7 @@ namespace
 }
 
 SKSEPluginInfo(
-	.Version = REL::Version{ 0, 0, 3, 0 },
+	.Version = REL::Version{ 0, 0, 4, 0 },
 	.Name = "Threshold"sv,
 	.Author = "RandyLua"sv,
 	.SupportEmail = ""sv,
@@ -124,8 +124,11 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 	spdlog::set_default_logger(std::move(log));
 	spdlog::set_pattern("[%H:%M:%S.%e] [%l] %v");
 
-	logger::info("Threshold v" THRESHOLD_VERSION_STR " initializing (requires LoadingFlow Companion API v{})...",
-		LOADINGFLOW_API_VERSION);
+	logger::info("Threshold v" THRESHOLD_VERSION_STR " initializing (runtime={}, requires LoadingFlow Companion API v{})...",
+		REL::Module::get().version().string(), LOADINGFLOW_API_VERSION);
+
+	// Reserve SKSE trampoline during SKSEPluginLoad before other plugins exhaust the shared branch pool.
+	SKSE::AllocTrampoline(2048);
 
 	if (auto* messaging = SKSE::GetMessagingInterface()) {
 		messaging->RegisterListener(OnMessage);
