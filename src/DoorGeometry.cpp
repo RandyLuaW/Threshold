@@ -790,7 +790,9 @@ namespace Portal::DoorGeometry
 			g_pendingLinked.linkedDoorID = 0;
 			g_pendingLinked.elapsedSec = 0.0f;
 			g_pendingLinked.clearHoldSec = 0.0f;
-			logger::info("[DoorGeo] Linked door 0x{:08X} restored ({})", doorID, a_reason ? a_reason : "unknown");
+			if (Config::Get().verboseLog) {
+				logger::info("[DoorGeo] Linked door 0x{:08X} restored ({})", doorID, a_reason ? a_reason : "unknown");
+			}
 		}
 
 		// F4: the normal path freezes both the manager and leaf writer. Both were verified to
@@ -842,12 +844,14 @@ namespace Portal::DoorGeometry
 				});
 			}
 			for (auto& c : g_door.frozenControllers) c.ctrl->flags.reset(RE::NiTimeController::Flag::kActive);
-			if (g_door.sourceDoorID == PreviewPhysics::WhiterunTest::front) {
-				logger::info("[InnSequence] begin door={:08X} peer={:08X} base={:08X} keep={} managers={} writers={} frozen={}",
-					g_door.sourceDoorID, g_door.linkedDoorID, base, keep, managers, writers, g_door.frozenControllers.size());
+			if (Config::Get().verboseLog) {
+				if (g_door.sourceDoorID == PreviewPhysics::WhiterunTest::front) {
+					logger::info("[InnSequence] begin door={:08X} peer={:08X} base={:08X} keep={} managers={} writers={} frozen={}",
+						g_door.sourceDoorID, g_door.linkedDoorID, base, keep, managers, writers, g_door.frozenControllers.size());
+				}
+				logger::info("[DoorGeo] Froze {} controller(s) on door 0x{:08X} (managers={} transform={} other={})",
+					g_door.frozenControllers.size(), g_door.sourceDoorID, managers - unsigned(keep), transforms, others);
 			}
-			logger::info("[DoorGeo] Froze {} controller(s) on door 0x{:08X} (managers={} transform={} other={})",
-				g_door.frozenControllers.size(), g_door.sourceDoorID, managers - unsigned(keep), transforms, others);
 		}
 
 		void ReassertFrozenControllers()
@@ -1110,8 +1114,10 @@ namespace Portal::DoorGeometry
 					tr.openLocal = vanilla;
 					tr.openQuat = MatrixToQuat(vanilla.rotate);
 					tr.forcedSwing = false;
-					logger::info("[DoorGeo] leaf[{}] '{}' vanilla open = {:.1f} deg (axis {:.2f},{:.2f},{:.2f}) -> keep vanilla pose",
-						i, leafName, vanillaDeg, vanillaAxis.x, vanillaAxis.y, vanillaAxis.z);
+					if (Config::Get().verboseLog) {
+						logger::info("[DoorGeo] leaf[{}] '{}' vanilla open = {:.1f} deg (axis {:.2f},{:.2f},{:.2f}) -> keep vanilla pose",
+							i, leafName, vanillaDeg, vanillaAxis.x, vanillaAxis.y, vanillaAxis.z);
+					}
 					continue;
 				}
 
@@ -1211,10 +1217,12 @@ namespace Portal::DoorGeometry
 				tr.openLocal = nl;
 				tr.openQuat = MatrixToQuat(nl.rotate);
 				tr.forcedSwing = true;
-				logger::info("[DoorGeo] leaf[{}] '{}' vanilla open = {:.1f} deg (axis {:.2f},{:.2f},{:.2f}) -> forced swing {:.1f} deg "
-							 "about pivot ({:.1f},{:.1f},{:.1f}) inwardGain={:.1f} residualBlock={:.2f}",
-					i, leafName, vanillaDeg, vanillaAxis.x, vanillaAxis.y, vanillaAxis.z, bestAngle * 180.0f / 3.14159265f,
-					bestPivot.x, bestPivot.y, bestPivot.z, bestGain, bestBlock);
+				if (Config::Get().verboseLog) {
+					logger::info("[DoorGeo] leaf[{}] '{}' vanilla open = {:.1f} deg (axis {:.2f},{:.2f},{:.2f}) -> forced swing {:.1f} deg "
+								 "about pivot ({:.1f},{:.1f},{:.1f}) inwardGain={:.1f} residualBlock={:.2f}",
+						i, leafName, vanillaDeg, vanillaAxis.x, vanillaAxis.y, vanillaAxis.z, bestAngle * 180.0f / 3.14159265f,
+						bestPivot.x, bestPivot.y, bestPivot.z, bestGain, bestBlock);
+				}
 			}
 		}
 	}
@@ -1339,10 +1347,12 @@ namespace Portal::DoorGeometry
 			auto& z = m.previewToSource.translate.z;
 			const float original = z;
 			const bool applied = CityGate::AlignPreviewZ(host, remote, z);
-			logger::info("[GateGround] preview door={:08X} linked={:08X} applied={} hostZ={:.2f} remoteZ={:.2f} "
-				"hostSill={:.2f} remoteSill={:.2f} centerZ={:.2f} previewZ={:.2f} correction={:.2f} travelZ={:.2f}",
-				m.sourceDoorID, m.linkedDoorID, applied, host.z, remote.z, host.sillZ, remote.sillZ,
-				original, z, z - original, m.toLinked.translate.z);
+			if (Config::Get().verboseLog) {
+				logger::info("[GateGround] preview door={:08X} linked={:08X} applied={} hostZ={:.2f} remoteZ={:.2f} "
+					"hostSill={:.2f} remoteSill={:.2f} centerZ={:.2f} previewZ={:.2f} correction={:.2f} travelZ={:.2f}",
+					m.sourceDoorID, m.linkedDoorID, applied, host.z, remote.z, host.sillZ, remote.sillZ,
+					original, z, z - original, m.toLinked.translate.z);
+			}
 		}
 		m.valid = true;
 		return m;
@@ -1423,16 +1433,18 @@ namespace Portal::DoorGeometry
 
 		PlayDoorSound(a_sourceDoor, true);
 		ApplyLeafFraction(0.0f);
-		std::uint32_t forced = 0;
-		for (const auto& tr : g_door.tracks) {
-			forced += tr.forcedSwing ? 1u : 0u;
+		if (Config::Get().verboseLog) {
+			std::uint32_t forced = 0;
+			for (const auto& tr : g_door.tracks) {
+				forced += tr.forcedSwing ? 1u : 0u;
+			}
+			logger::info("[DoorGeo] Open begun door=0x{:08X} leaves={} forcedSwing={} culled={} collDisabled={} frozenCtrl={} center=({:.1f},{:.1f},{:.1f}) half=({:.1f},{:.1f},{:.1f}) src={}",
+				g_door.sourceDoorID, g_door.tracks.size(), forced, g_door.culledObjects.size(), g_door.collisions.size(),
+				g_door.frozenControllers.size(),
+				mapping.aperture.center.x, mapping.aperture.center.y, mapping.aperture.center.z,
+				mapping.aperture.halfWidth, mapping.aperture.halfHeight, mapping.aperture.halfDepth,
+				static_cast<int>(mapping.aperture.source));
 		}
-		logger::info("[DoorGeo] Open begun door=0x{:08X} leaves={} forcedSwing={} culled={} collDisabled={} frozenCtrl={} center=({:.1f},{:.1f},{:.1f}) half=({:.1f},{:.1f},{:.1f}) src={}",
-			g_door.sourceDoorID, g_door.tracks.size(), forced, g_door.culledObjects.size(), g_door.collisions.size(),
-			g_door.frozenControllers.size(),
-			mapping.aperture.center.x, mapping.aperture.center.y, mapping.aperture.center.z,
-			mapping.aperture.halfWidth, mapping.aperture.halfHeight, mapping.aperture.halfDepth,
-			static_cast<int>(mapping.aperture.source));
 		return true;
 	}
 
@@ -1446,7 +1458,9 @@ namespace Portal::DoorGeometry
 		if (auto* door = RE::TESForm::LookupByID<RE::TESObjectREFR>(g_door.sourceDoorID)) {
 			PlayDoorSound(door, false);
 		}
-		logger::info("[DoorGeo] Close begun door=0x{:08X}", g_door.sourceDoorID);
+		if (Config::Get().verboseLog) {
+			logger::info("[DoorGeo] Close begun door=0x{:08X}", g_door.sourceDoorID);
+		}
 	}
 
 	bool Tick(float a_dtSec)

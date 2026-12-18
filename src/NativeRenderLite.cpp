@@ -1098,35 +1098,37 @@ namespace Portal::NativeRenderLite
 						captured ? captured->cellID : 0u, captured ? captured->currentID : 0u, captured ? captured->lastID : 0u,
 						captured ? captured->blend : -1.0f, captured ? captured->gameHour : -1.0f, ageMs, sunSrc, fogSrc);
 				}
-				float hostSunR = 0.0f, hostSunG = 0.0f, hostSunB = 0.0f, hostSunFade = 0.0f, hostSunScale = -1.0f;
-				if (auto* ws = RE::BSShaderManager::State::GetSingleton().shadowSceneNode[0]) {
-					if (auto* sl = ws->GetRuntimeData().sunLight; sl && sl->light) {
-						const auto& rt = sl->light->GetLightRuntimeData();
-						hostSunR = rt.diffuse.red;
-						hostSunG = rt.diffuse.green;
-						hostSunB = rt.diffuse.blue;
-						hostSunFade = rt.fade;
+				if (Config::Get().verboseLog) {
+					float hostSunR = 0.0f, hostSunG = 0.0f, hostSunB = 0.0f, hostSunFade = 0.0f, hostSunScale = -1.0f;
+					if (auto* ws = RE::BSShaderManager::State::GetSingleton().shadowSceneNode[0]) {
+						if (auto* sl = ws->GetRuntimeData().sunLight; sl && sl->light) {
+							const auto& rt = sl->light->GetLightRuntimeData();
+							hostSunR = rt.diffuse.red;
+							hostSunG = rt.diffuse.green;
+							hostSunB = rt.diffuse.blue;
+							hostSunFade = rt.fade;
+						}
 					}
-				}
-				if (!REL::Module::IsVR()) {
-					static REL::Relocation<std::byte**> s_mgrState{ REL::RelocationID(527731, 414660) };
-					if (s_mgrState.get() && *s_mgrState.get()) {
-						hostSunScale = *reinterpret_cast<const float*>(*s_mgrState.get() + 0xE0);
+					if (!REL::Module::IsVR()) {
+						static REL::Relocation<std::byte**> s_mgrState{ REL::RelocationID(527731, 414660) };
+						if (s_mgrState.get() && *s_mgrState.get()) {
+							hostSunScale = *reinterpret_cast<const float*>(*s_mgrState.get() + 0xE0);
+						}
 					}
+					logger::info("[NativeMask] Exterior lighting ready (src={} sunSrc={} fogSrc={} weather=0x{:08X} amb={} fog=[{:.0f}..{:.0f}] pow={:.2f} max={:.2f}) sun=({:.2f},{:.2f},{:.2f}) fade={:.2f} dirHost=({:.2f},{:.2f},{:.2f}) hostSun=({:.2f},{:.2f},{:.2f})x{:.2f} mgrScale={:.2f} skyU=({:.2f},{:.2f},{:.2f}) skyH=({:.2f},{:.2f},{:.2f}) fogFarC=({:.2f},{:.2f},{:.2f}) ambAvg=({:.2f},{:.2f},{:.2f})",
+						(recent && weather) ? "snapshot+weather" : (recent ? "snapshot" : "weather"),
+						sunSrc, fogSrc, weather ? weather->weatherID : 0u,
+						g_extLightFrame.hasAmbient,
+						g_extLightFrame.fogNear, g_extLightFrame.fogFar, g_extLightFrame.fogPower, g_extLightFrame.fogMax,
+						g_extLightFrame.sunColor.red, g_extLightFrame.sunColor.green, g_extLightFrame.sunColor.blue,
+						g_extLightFrame.sunFade,
+						g_extLightFrame.rotatedSunDir.x, g_extLightFrame.rotatedSunDir.y, g_extLightFrame.rotatedSunDir.z,
+						hostSunR, hostSunG, hostSunB, hostSunFade, hostSunScale,
+						g_extLightFrame.skyUpper.red, g_extLightFrame.skyUpper.green, g_extLightFrame.skyUpper.blue,
+						g_extLightFrame.skyHorizon.red, g_extLightFrame.skyHorizon.green, g_extLightFrame.skyHorizon.blue,
+						g_extLightFrame.fogFarColor.red, g_extLightFrame.fogFarColor.green, g_extLightFrame.fogFarColor.blue,
+						g_extLightFrame.ambientBuilt[9], g_extLightFrame.ambientBuilt[10], g_extLightFrame.ambientBuilt[11]);
 				}
-				logger::info("[NativeMask] Exterior lighting ready (src={} sunSrc={} fogSrc={} weather=0x{:08X} amb={} fog=[{:.0f}..{:.0f}] pow={:.2f} max={:.2f}) sun=({:.2f},{:.2f},{:.2f}) fade={:.2f} dirHost=({:.2f},{:.2f},{:.2f}) hostSun=({:.2f},{:.2f},{:.2f})x{:.2f} mgrScale={:.2f} skyU=({:.2f},{:.2f},{:.2f}) skyH=({:.2f},{:.2f},{:.2f}) fogFarC=({:.2f},{:.2f},{:.2f}) ambAvg=({:.2f},{:.2f},{:.2f})",
-					(recent && weather) ? "snapshot+weather" : (recent ? "snapshot" : "weather"),
-					sunSrc, fogSrc, weather ? weather->weatherID : 0u,
-					g_extLightFrame.hasAmbient,
-					g_extLightFrame.fogNear, g_extLightFrame.fogFar, g_extLightFrame.fogPower, g_extLightFrame.fogMax,
-					g_extLightFrame.sunColor.red, g_extLightFrame.sunColor.green, g_extLightFrame.sunColor.blue,
-					g_extLightFrame.sunFade,
-					g_extLightFrame.rotatedSunDir.x, g_extLightFrame.rotatedSunDir.y, g_extLightFrame.rotatedSunDir.z,
-					hostSunR, hostSunG, hostSunB, hostSunFade, hostSunScale,
-					g_extLightFrame.skyUpper.red, g_extLightFrame.skyUpper.green, g_extLightFrame.skyUpper.blue,
-					g_extLightFrame.skyHorizon.red, g_extLightFrame.skyHorizon.green, g_extLightFrame.skyHorizon.blue,
-					g_extLightFrame.fogFarColor.red, g_extLightFrame.fogFarColor.green, g_extLightFrame.fogFarColor.blue,
-					g_extLightFrame.ambientBuilt[9], g_extLightFrame.ambientBuilt[10], g_extLightFrame.ambientBuilt[11]);
 			}
 		}
 
@@ -1167,7 +1169,7 @@ namespace Portal::NativeRenderLite
 				a_pass->numLights = kept;
 				active = true;
 				const auto hits = ++g_stats.badLightsSanitized;
-				if (hits <= 5) {
+				if (hits <= 5 && Config::Get().verboseLog) {
 					logger::info("[NativeMask] Sanitized bad sceneLights on {} pass (origNum={} -> validNum={})",
 						a_shaderName ? a_shaderName : "?", origNum, kept);
 				}
@@ -1519,9 +1521,11 @@ namespace Portal::NativeRenderLite
 			g_clipTransform.verified = verified;
 			if (changed || !g_clipTransform.logged) {
 				g_clipTransform.logged = true;
-				logger::info("[NativeMask] viewProj convention {} (score row={} col={}, eyeW={:.4f}) verified={}",
-					picked == MatConvention::kRowVector ? "row-vector" : "column-vector",
-					scoreRow, scoreCol, wRow, verified);
+				if (Config::Get().verboseLog) {
+					logger::info("[NativeMask] viewProj convention {} (score row={} col={}, eyeW={:.4f}) verified={}",
+						picked == MatConvention::kRowVector ? "row-vector" : "column-vector",
+						scoreRow, scoreCol, wRow, verified);
+				}
 				if (!verified) {
 					logger::warn("[NativeMask] clip planes untrusted (posAdjust/viewProj invariant failed); doorway mask disabled");
 				}
@@ -2753,8 +2757,10 @@ namespace Portal::NativeRenderLite
 			g_extSharedDataReady = true;
 			if (!g_csSharedDataLogged) {
 				g_csSharedDataLogged = true;
-				logger::info("[NativeMask] CS SharedData (b5) exterior override active (size=0x{:X}, cam=({:.0f},{:.1f}), dim=({:.0f}x{:.0f}))",
-					neededSize, camData[0], camData[1], bufDim[0], bufDim[1]);
+				if (Config::Get().verboseLog) {
+					logger::info("[NativeMask] CS SharedData (b5) exterior override active (size=0x{:X}, cam=({:.0f},{:.1f}), dim=({:.0f}x{:.0f}))",
+						neededSize, camData[0], camData[1], bufDim[0], bufDim[1]);
+				}
 			}
 			return g_extSharedDataCB;
 		}
@@ -2988,7 +2994,9 @@ namespace Portal::NativeRenderLite
 							}
 							if (!g_csPerShaderObservedLogged) {
 								g_csPerShaderObservedLogged = true;
-								logger::info("[NativeMask] Observed CS PerShader (b4, size=0x{:X})", desc.ByteWidth);
+								if (Config::Get().verboseLog) {
+									logger::info("[NativeMask] Observed CS PerShader (b4, size=0x{:X})", desc.ByteWidth);
+								}
 							}
 						}
 					}
@@ -3119,8 +3127,10 @@ namespace Portal::NativeRenderLite
 					if (!g_outdoorFeatureDataLogged || (g_outdoorFeatureDataLoggedIBL == 0u && iblEn != 0u)) {
 						g_outdoorFeatureDataLogged = true;
 						g_outdoorFeatureDataLoggedIBL = iblEn;
-						logger::info("[NativeMask] Captured outdoor CS FeatureData (b6, size=0x{:X}, ibl={}, snow={}, ll={}, aces={})",
-							g_outdoorFeatureDataCpu.size(), iblEn, snowEn, llEn, acesEn);
+						if (Config::Get().verboseLog) {
+							logger::info("[NativeMask] Captured outdoor CS FeatureData (b6, size=0x{:X}, ibl={}, snow={}, ll={}, aces={})",
+								g_outdoorFeatureDataCpu.size(), iblEn, snowEn, llEn, acesEn);
+						}
 					}
 				}
 			}
@@ -3136,7 +3146,9 @@ namespace Portal::NativeRenderLite
 					g_outdoorPairValid = okEnv && okSky;
 					if (okEnv && okSky && !g_outdoorIBLLogged) {
 						g_outdoorIBLLogged = true;
-						logger::info("[NativeMask] Captured outdoor CS IBL textures (t76 EnvIBL + t77 SkyIBL)");
+						if (Config::Get().verboseLog) {
+							logger::info("[NativeMask] Captured outdoor CS IBL textures (t76 EnvIBL + t77 SkyIBL)");
+						}
 					}
 				}
 				if (iblSRVs[0]) {
@@ -3167,7 +3179,9 @@ namespace Portal::NativeRenderLite
 				g_outdoorSnowSRVsValid = true;
 				if (!g_outdoorSnowLogged) {
 					g_outdoorSnowLogged = true;
-					logger::info("[NativeMask] Captured outdoor CS SnowCover textures (t38..t44)");
+					if (Config::Get().verboseLog) {
+						logger::info("[NativeMask] Captured outdoor CS SnowCover textures (t38..t44)");
+					}
 				}
 			} else {
 				for (auto* s : snowSRVs) {
@@ -3280,12 +3294,14 @@ namespace Portal::NativeRenderLite
 			g_extFeatureHasSnow = result.useSnow;
 			if (!g_csFeatureDataLogged) {
 				g_csFeatureDataLogged = true;
-				logger::info("[NativeMask] CS FeatureData (b6) exterior override active (size=0x{:X}, outdoorSnap={}, ibl={}, snow={}, snowZShift={:.1f}, mapOff=({:.4f},{:.4f}))",
-					neededSize, result.outdoor, result.useIBL, result.useSnow, result.snowZ, result.mapX, result.mapY);
-				if (modern) {
-					logger::info("[DoorB6] view={} bytes=0x{:X} snapshot={} differentWeather={} ibl={} fog={} snow={} linear={} aces={}",
-						a_door.weatherView, neededSize, result.outdoor, different, result.useIBL, FeatureData::Read(local, layout->fog),
-						result.useSnow, g_csLinearLighting, g_csACEScg);
+				if (Config::Get().verboseLog) {
+					logger::info("[NativeMask] CS FeatureData (b6) exterior override active (size=0x{:X}, outdoorSnap={}, ibl={}, snow={}, snowZShift={:.1f}, mapOff=({:.4f},{:.4f}))",
+						neededSize, result.outdoor, result.useIBL, result.useSnow, result.snowZ, result.mapX, result.mapY);
+					if (modern) {
+						logger::info("[DoorB6] view={} bytes=0x{:X} snapshot={} differentWeather={} ibl={} fog={} snow={} linear={} aces={}",
+							a_door.weatherView, neededSize, result.outdoor, different, result.useIBL, FeatureData::Read(local, layout->fog),
+							result.useSnow, g_csLinearLighting, g_csACEScg);
+					}
 				}
 			}
 			return g_extFeatureDataCB;
@@ -4050,10 +4066,12 @@ namespace Portal::NativeRenderLite
 			}
 			if (!g_atmoPassLogged) {
 				g_atmoPassLogged = true;
-				logger::info("[NativeMask] Doorway atmosphere pass active (useAtmo={}, reverseZ={}, farDepth={:.1f}, dsFmt={}, srcRT={}, dstRT={}, vp=({:.0f}x{:.0f}), cam=({:.1f}..{:.0f}))",
-					useAtmo, reverseZ, farDepth, static_cast<int>(dsDesc.Format),
-					static_cast<int>(a_preFogSrcRT), static_cast<int>(a_dstRT),
-					vp.Width, vp.Height, camNear, camFar);
+				if (Config::Get().verboseLog) {
+					logger::info("[NativeMask] Doorway atmosphere pass active (useAtmo={}, reverseZ={}, farDepth={:.1f}, dsFmt={}, srcRT={}, dstRT={}, vp=({:.0f}x{:.0f}), cam=({:.1f}..{:.0f}))",
+						useAtmo, reverseZ, farDepth, static_cast<int>(dsDesc.Format),
+						static_cast<int>(a_preFogSrcRT), static_cast<int>(a_dstRT),
+						vp.Width, vp.Height, camNear, camFar);
+				}
 			}
 
 			return true;
@@ -4585,18 +4603,20 @@ namespace Portal::NativeRenderLite
 
 	void LogAndResetStats()
 	{
-		std::size_t capturedCount = 0;
-		{
-			std::shared_lock lock(g_capturedLock);
-			capturedCount = g_capturedVS.size();
+		if (Config::Get().verboseLog) {
+			std::size_t capturedCount = 0;
+			{
+				std::shared_lock lock(g_capturedLock);
+				capturedCount = g_capturedVS.size();
+			}
+			logger::info("[NativeMask] stats cut={} pieces={} leftOut={} whole={} uncut={} uncutNoGS={} dropped={} gsCompiled={} gsFail={} vsSeen={} autoFallback={} vsCap={} vsVso={} vsRaw={} vsSkip={} captured={} badLights={} extLightSwaps={} csB5Swaps={} csB6Swaps={} csIBLSwaps={} csSnowSwaps={} snowRescues={} csSkySwaps={} atmoComp={} skyBackdrops={}",
+				g_stats.drawsCut, g_stats.piecesDrawn, g_stats.passesLeftOut, g_stats.passesWhole,
+				g_stats.drawsUncut, g_stats.drawsUncutNoGS, g_stats.drawsDropped, g_stats.gsCompiled, g_stats.gsFailed, g_shaders.byBoundVS.size(),
+				g_health.autoDisabled.load(std::memory_order_relaxed),
+				g_stats.vsCaptured, g_stats.vsDiskFallback, g_stats.vsRawFallback, g_stats.vsMismatchSkipped, capturedCount,
+				g_stats.badLightsSanitized, g_stats.extLightSwaps, g_stats.csSharedSwaps, g_stats.csFeatureSwaps,
+				g_stats.csIBLSwaps, g_stats.csSnowSwaps, g_stats.csSnowFlagRescues, g_stats.csSkySwaps, g_stats.atmoCompositesDrawn, g_stats.skyBackdropsDrawn);
 		}
-		logger::info("[NativeMask] stats cut={} pieces={} leftOut={} whole={} uncut={} uncutNoGS={} dropped={} gsCompiled={} gsFail={} vsSeen={} autoFallback={} vsCap={} vsVso={} vsRaw={} vsSkip={} captured={} badLights={} extLightSwaps={} csB5Swaps={} csB6Swaps={} csIBLSwaps={} csSnowSwaps={} snowRescues={} csSkySwaps={} atmoComp={} skyBackdrops={}",
-			g_stats.drawsCut, g_stats.piecesDrawn, g_stats.passesLeftOut, g_stats.passesWhole,
-			g_stats.drawsUncut, g_stats.drawsUncutNoGS, g_stats.drawsDropped, g_stats.gsCompiled, g_stats.gsFailed, g_shaders.byBoundVS.size(),
-			g_health.autoDisabled.load(std::memory_order_relaxed),
-			g_stats.vsCaptured, g_stats.vsDiskFallback, g_stats.vsRawFallback, g_stats.vsMismatchSkipped, capturedCount,
-			g_stats.badLightsSanitized, g_stats.extLightSwaps, g_stats.csSharedSwaps, g_stats.csFeatureSwaps,
-			g_stats.csIBLSwaps, g_stats.csSnowSwaps, g_stats.csSnowFlagRescues, g_stats.csSkySwaps, g_stats.atmoCompositesDrawn, g_stats.skyBackdropsDrawn);
 		g_stats.passesCut = 0;
 		g_stats.passesLeftOut = 0;
 		g_stats.passesWhole = 0;

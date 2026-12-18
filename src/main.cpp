@@ -51,6 +51,15 @@ namespace
 			break;
 		}
 		case SKSE::MessagingInterface::kDataLoaded: {
+			struct LogFlusher
+			{
+				~LogFlusher()
+				{
+					if (auto log = spdlog::default_logger()) {
+						log->flush();
+					}
+				}
+			} flushOnExit;
 			logger::info("[Init] kDataLoaded begin (runtime={})", REL::Module::get().version().string());
 			Portal::Config::Load();
 			Portal::MotionProbe::Configure(Portal::Config::Get().enabled && Portal::Config::Get().gpuMotionProbe, Portal::Config::Get().verboseLog);
@@ -120,12 +129,15 @@ SKSEPluginLoad(const SKSE::LoadInterface* a_skse)
 	auto sink = std::make_shared<spdlog::sinks::basic_file_sink_mt>(path->string(), true);
 	auto log = std::make_shared<spdlog::logger>("global log"s, std::move(sink));
 	log->set_level(spdlog::level::info);
-	log->flush_on(spdlog::level::info);
+	log->flush_on(spdlog::level::warn);
 	spdlog::set_default_logger(std::move(log));
 	spdlog::set_pattern("[%H:%M:%S.%e] [%l] %v");
 
 	logger::info("Threshold v" THRESHOLD_VERSION_STR " initializing (runtime={}, requires LoadingFlow Companion API v{})...",
 		REL::Module::get().version().string(), LOADINGFLOW_API_VERSION);
+	if (auto cur = spdlog::default_logger()) {
+		cur->flush();
+	}
 
 	// Reserve SKSE trampoline during SKSEPluginLoad before other plugins exhaust the shared branch pool.
 	SKSE::AllocTrampoline(2048);

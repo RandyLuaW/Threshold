@@ -301,36 +301,39 @@ namespace Portal::Config
 			return;
 		}
 		Publish(cfg);
-		logger::info("[ActorDispatch] enabled={} show={} clip={} aperture5={}", cfg.interiorActorPreviewCull, cfg.showMergedActors, cfg.nativeClipMask, cfg.interiorActorAperture);
 		logger::info("[ExteriorSafety] policy promote=false step={} legacyStep={} hostExit={} keepManager={} skipShop={}",
 			cfg.stepExteriorHavok, cfg.requestedExteriorStep, cfg.banneredMareHostExit, cfg.keepInnDoorManager, cfg.skipArcadiaWithAssetDoctor);
-		logger::info("[ActorPreview] enabled={} verbose={} gpu={}", cfg.traceInteriorActors, cfg.verboseLog, cfg.gpuMotionProbe);
-		logger::info("[Config] loaded {} (enabled={} intent={} dist={:.0f}/{:.0f} extDist={:.0f}/{:.0f} dot>={:.2f} hold={:.2f}s settle={:.2f}s quiet={:.2f}s ext2int={} int2int={} int2ext={} handExt={} skipAutosave={} shieldLF={} M2[live={} clip={} roomCull={} anim={} actors={} extSky={} extLOD={} extLight={} skyBackdrop={} extHavok={} open={:.2f}s swing={:.0f}deg/keepVanilla>={:.0f}deg cross={:.1f} cooldown={:.2f}s autoFallbackClip={} ratio={:.2f} windows={}])",
+		logger::info("[Config] loaded {} (enabled={} intent={} ext2int={} int2int={} int2ext={} live={} gates={} verbose={})",
 			iniPath.string(), cfg.enabled, cfg.intentPreAttach,
-			cfg.preAttachDistance, cfg.detachDistance,
-			cfg.exteriorPreAttachDistance, cfg.exteriorDetachDistance,
-			cfg.preAttachMinDot, cfg.preAttachHoldSec, cfg.candidateSettleSec, cfg.readyQuietSec,
-			cfg.allowExteriorToInterior, cfg.allowInteriorToInterior,
-			cfg.allowInteriorToExterior, cfg.handOverExterior,
-			cfg.skipAutosave, cfg.shieldWithLoadingFlow,
-			cfg.enableLiveDoorway, cfg.nativeClipMask, cfg.roomCullBypass,
-			cfg.animateMergedRefs, cfg.showMergedActors, cfg.showExteriorSky,
-			cfg.showExteriorLOD, cfg.exteriorLightingSwap, cfg.doorwaySkyBackdrop, cfg.stepExteriorHavok,
-			cfg.doorOpenDurationSec, cfg.doorOpenAngleDeg, cfg.doorVanillaKeepDeg,
-			cfg.crossThreshold,
-			cfg.toggleCooldownSec, cfg.autoFallbackClipMask,
-			cfg.clipAutoFallbackRatio, cfg.clipAutoFallbackWindows);
-		logger::info("[Temporal] worldMotionFallback={} exteriorSwitchDebounce={} gpuMotionProbe={} sparseMotionTraversal={} recoverColdStatics={} recoverColdTrees={} recoverColdWaterActivators={} returnDoorGaze={} deferColdWater={} bufferSwitchPress={} restoreSweptWater={}",
-			cfg.worldMotionFallback, cfg.exteriorSwitchDebounce, cfg.gpuMotionProbe,
-			cfg.sparseMotionTraversal, cfg.recoverColdStatics,
-			cfg.recoverColdTrees, cfg.recoverColdWaterActivators, cfg.returnDoorGaze,
-			cfg.deferColdWater, cfg.bufferSwitchPress, cfg.restoreSweptWater);
-		logger::info("[CityGate] enabled={}", cfg.allowCityGates);
-		logger::info("[GateFallback] enabled={}", cfg.enabled && cfg.allowCityGates && cfg.recoverCityGateFallback);
-		logger::info("[BorrowedModel] enabled={}", cfg.enabled && cfg.recoverBorrowedModels);
-		logger::info("[GateGround] enabled={}", cfg.allowCityGates && cfg.whiterunGateGroundAlign);
-		logger::info("[GateSlots] enabled={} distant={}", cfg.allowCityGates && cfg.cityGateVisibleSlots,
-			cfg.allowCityGates && cfg.cityGateDistantLOD && cfg.showExteriorLOD);
-		logger::info("[GateModel] enabled={} trace={}", cfg.allowCityGates && cfg.recoverColdCityGates, cfg.verboseLog);
+			cfg.allowExteriorToInterior, cfg.allowInteriorToInterior, cfg.allowInteriorToExterior,
+			cfg.enableLiveDoorway, cfg.allowCityGates, cfg.verboseLog);
+		if (cfg.verboseLog) {
+			logger::info("[ActorDispatch] enabled={} show={} clip={} aperture5={}", cfg.interiorActorPreviewCull, cfg.showMergedActors, cfg.nativeClipMask, cfg.interiorActorAperture);
+			logger::info("[ActorPreview] enabled={} verbose={} gpu={}", cfg.traceInteriorActors, cfg.verboseLog, cfg.gpuMotionProbe);
+			logger::info("[Config] detail (dist={:.0f}/{:.0f} extDist={:.0f}/{:.0f} dot>={:.2f} hold={:.2f}s settle={:.2f}s quiet={:.2f}s handExt={} skipAutosave={} shieldLF={} M2[clip={} roomCull={} anim={} actors={} extSky={} extLOD={} extLight={} skyBackdrop={} extHavok={} open={:.2f}s swing={:.0f}deg/keepVanilla>={:.0f}deg cross={:.1f} cooldown={:.2f}s autoFallbackClip={} ratio={:.2f} windows={}])",
+				cfg.preAttachDistance, cfg.detachDistance,
+				cfg.exteriorPreAttachDistance, cfg.exteriorDetachDistance,
+				cfg.preAttachMinDot, cfg.preAttachHoldSec, cfg.candidateSettleSec, cfg.readyQuietSec,
+				cfg.handOverExterior, cfg.skipAutosave, cfg.shieldWithLoadingFlow,
+				cfg.nativeClipMask, cfg.roomCullBypass,
+				cfg.animateMergedRefs, cfg.showMergedActors, cfg.showExteriorSky,
+				cfg.showExteriorLOD, cfg.exteriorLightingSwap, cfg.doorwaySkyBackdrop, cfg.stepExteriorHavok,
+				cfg.doorOpenDurationSec, cfg.doorOpenAngleDeg, cfg.doorVanillaKeepDeg,
+				cfg.crossThreshold,
+				cfg.toggleCooldownSec, cfg.autoFallbackClipMask,
+				cfg.clipAutoFallbackRatio, cfg.clipAutoFallbackWindows);
+			logger::info("[Temporal] worldMotionFallback={} exteriorSwitchDebounce={} gpuMotionProbe={} sparseMotionTraversal={} recoverColdStatics={} recoverColdTrees={} recoverColdWaterActivators={} returnDoorGaze={} deferColdWater={} bufferSwitchPress={} restoreSweptWater={}",
+				cfg.worldMotionFallback, cfg.exteriorSwitchDebounce, cfg.gpuMotionProbe,
+				cfg.sparseMotionTraversal, cfg.recoverColdStatics,
+				cfg.recoverColdTrees, cfg.recoverColdWaterActivators, cfg.returnDoorGaze,
+				cfg.deferColdWater, cfg.bufferSwitchPress, cfg.restoreSweptWater);
+			logger::info("[CityGate] enabled={}", cfg.allowCityGates);
+			logger::info("[GateFallback] enabled={}", cfg.enabled && cfg.allowCityGates && cfg.recoverCityGateFallback);
+			logger::info("[BorrowedModel] enabled={}", cfg.enabled && cfg.recoverBorrowedModels);
+			logger::info("[GateGround] enabled={}", cfg.allowCityGates && cfg.whiterunGateGroundAlign);
+			logger::info("[GateSlots] enabled={} distant={}", cfg.allowCityGates && cfg.cityGateVisibleSlots,
+				cfg.allowCityGates && cfg.cityGateDistantLOD && cfg.showExteriorLOD);
+			logger::info("[GateModel] enabled={} trace={}", cfg.allowCityGates && cfg.recoverColdCityGates, cfg.verboseLog);
+		}
 	}
 }

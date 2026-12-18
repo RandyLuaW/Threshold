@@ -541,7 +541,7 @@ namespace Portal::SeamlessTravel
 
 					auto*            arrivedCell = a_player ? a_player->GetParentCell() : nullptr;
 					const RE::FormID arrivedID = arrivedCell ? arrivedCell->GetFormID() : 0u;
-					if (finishedTrip && finishedTrip->cityDestination) {
+					if (finishedTrip && finishedTrip->cityDestination && Config::Get().verboseLog) {
 						auto* world = arrivedCell && !arrivedCell->IsInteriorCell() ? a_player->GetWorldspace() : nullptr;
 						const auto actual = world ? world->GetFormID() : 0u;
 						logger::info("[CityGate] arrived door={:08X} expected={:08X} actual={:08X} cell={:08X} matched={} handed={}",
@@ -560,8 +560,10 @@ namespace Portal::SeamlessTravel
 					g_arrivalFrame.store(true, std::memory_order_release);
 					const double totalMs = std::chrono::duration<double, std::milli>(Clock::now() - g_beginAt).count();
 					MotionProbe::HotCut(arrivedID);
-					logger::info("[Travel] HOT CUT complete -> cell 0x{:08X} (handed={}, engineStep={:.1f} ms, totalCut={:.1f} ms)",
-						arrivedID, cutHadHandover, teleportMs, totalMs);
+					if (Config::Get().verboseLog) {
+						logger::info("[Travel] HOT CUT complete -> cell 0x{:08X} (handed={}, engineStep={:.1f} ms, totalCut={:.1f} ms)",
+							arrivedID, cutHadHandover, teleportMs, totalMs);
+					}
 				}
 			}
 			static inline REL::Relocation<decltype(Thunk)> func;

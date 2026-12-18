@@ -124,8 +124,10 @@ namespace Portal::Scanner
 					arrivalPos += mapping->linkedInward * (pastLinkedClear - past);
 				}
 				const float arrivalYaw = a_player->GetAngleZ() + mapping->yawDelta;
-				logger::info("[Scanner] Walk-through crossing -> door=0x{:08X} destCell=0x{:08X} (depth={:.1f}, lat={:.1f})",
-					mapping->sourceDoorID, g_openDestCellID, depth, lat);
+				if (Config::Get().verboseLog) {
+					logger::info("[Scanner] Walk-through crossing -> door=0x{:08X} destCell=0x{:08X} (depth={:.1f}, lat={:.1f})",
+						mapping->sourceDoorID, g_openDestCellID, depth, lat);
+				}
 				SeamlessTravel::RequestCrossing({
 					mapping->sourceDoorID,
 					g_openSourceDoorID,
@@ -148,7 +150,7 @@ namespace Portal::Scanner
 			g_lastSkipLogAt[a_doorID] = now;
 			if (a_warn) {
 				logger::warn("[Scanner] Door 0x{:08X} skipped: {}", a_doorID, a_reason);
-			} else {
+			} else if (Config::Get().verboseLog) {
 				logger::info("[Scanner] Door 0x{:08X} skipped: {}", a_doorID, a_reason);
 			}
 		}
@@ -467,7 +469,7 @@ namespace Portal::Scanner
 
 		void CancelSwitchPress(const char* reason)
 		{
-			if (g_press.pending) {
+			if (g_press.pending && Config::Get().verboseLog) {
 				logger::info("[SwitchPress] cancel door={:08X} reason={}", g_press.target.door, reason);
 			}
 			g_press = {};
@@ -533,11 +535,15 @@ namespace Portal::Scanner
 			if (action != SwitchPress::Action::Open && action != SwitchPress::Action::Fallback) return;
 			// Poll consumed the only press. RouteDoor reuses the normal READY / cleanup
 			// paths. The host API bypasses its interceptor on a normal-load fallback.
-			logger::info("[SwitchPress] {} door={:08X} elapsedMs={}",
-				action == SwitchPress::Action::Open ? "ready" : "timeout", key.door, ms);
+			if (Config::Get().verboseLog) {
+				logger::info("[SwitchPress] {} door={:08X} elapsedMs={}",
+					action == SwitchPress::Action::Open ? "ready" : "timeout", key.door, ms);
+			}
 			if (!RouteDoor(ctx, false)) {
 				const bool accepted = Bridge::TriggerDoorTransition(key.door, 0);
-				logger::info("[SwitchPress] host door={:08X} accepted={}", key.door, accepted);
+				if (Config::Get().verboseLog) {
+					logger::info("[SwitchPress] host door={:08X} accepted={}", key.door, accepted);
+				}
 			}
 		}
 
@@ -566,7 +572,9 @@ namespace Portal::Scanner
 				if (!host || host->IsInteriorCell() || !source || source->GetWorldspace() != a_player->GetWorldspace() ||
 				    source->IsDisabled() || source->IsDeleted() || source->IsLocked() ||
 				    !GateEnabled() || (RemoteCellLite::IsMerged() && !RemoteCellLite::MatchesCityGate(a_player, source))) {
-					logger::info("[CityGate] cancel door={:08X} reason=sourceOrLink", RemoteCellLite::HeldDoor());
+					if (cfg.verboseLog) {
+						logger::info("[CityGate] cancel door={:08X} reason=sourceOrLink", RemoteCellLite::HeldDoor());
+					}
 					ClosePortalImmediate();
 					RemoteCellLite::Release(false);
 					ClearCandidate();
@@ -629,8 +637,10 @@ namespace Portal::Scanner
 					outOfRange = (horizSq > detachDist * detachDist) || (std::abs(dp.z) > maxVertDist);
 				}
 				if (outOfRange) {
-					logger::info("[Scanner] Player moved away from door 0x{:08X} (horizDist={:.0f} > {:.0f}); releasing {} 0x{:08X}",
-						RemoteCellLite::HeldDoor(), distLog, detachDist, heldIsExt ? "exterior" : "cell", held->GetFormID());
+					if (cfg.verboseLog) {
+						logger::info("[Scanner] Player moved away from door 0x{:08X} (horizDist={:.0f} > {:.0f}); releasing {} 0x{:08X}",
+							RemoteCellLite::HeldDoor(), distLog, detachDist, heldIsExt ? "exterior" : "cell", held->GetFormID());
+					}
 					ClosePortalImmediate();
 					RemoteCellLite::Release(false);
 					ClearCandidate();
@@ -810,8 +820,10 @@ namespace Portal::Scanner
 							const auto key = ReadSwitchTarget(best->door, verifyCtx, world);
 							if (key.door && world == best->worldSpace && key.x == best->gridX && key.y == best->gridY) {
 								g_press.Track(key, Clock::now());
-								logger::info("[SwitchPress] track door={:08X} host={:08X} linked={:08X} world={:08X} grid=({},{})",
-									key.door, key.host, key.linked, key.world, key.x, key.y);
+								if (cfg.verboseLog) {
+									logger::info("[SwitchPress] track door={:08X} host={:08X} linked={:08X} world={:08X} grid=({},{})",
+										key.door, key.host, key.linked, key.world, key.x, key.y);
+								}
 							} else {
 								CancelSwitchPress("target");
 							}
@@ -930,8 +942,10 @@ namespace Portal::Scanner
 		auto*            hostCell = player ? player->GetParentCell() : nullptr;
 		const RE::FormID hostCellID = hostCell ? hostCell->GetFormID() : 0u;
 		if (SeamlessTravel::ShouldSuppressPostCutEcho(doorID, a_ctx.sourceDoorFormID, hostCellID, a_ctx.policyFlags)) {
-			logger::info("[DoorIntercept] Suppressed delayed post-cut origin-door echo 0x{:08X} (src=0x{:08X}, cell=0x{:08X}, flags=0x{:X})",
-				doorID, a_ctx.sourceDoorFormID, hostCellID, a_ctx.policyFlags);
+			if (cfg.verboseLog) {
+				logger::info("[DoorIntercept] Suppressed delayed post-cut origin-door echo 0x{:08X} (src=0x{:08X}, cell=0x{:08X}, flags=0x{:X})",
+					doorID, a_ctx.sourceDoorFormID, hostCellID, a_ctx.policyFlags);
+			}
 			return true;
 		}
 		if (allowBuffer && g_press.target.door) {
@@ -944,9 +958,11 @@ namespace Portal::Scanner
 				if (!repeat) {
 					g_retryAt = now;
 					ClearCandidate();
-					logger::info("[SwitchPress] queued door={:08X} sinceSwitchMs={} held={}", doorID,
-						std::chrono::duration_cast<std::chrono::milliseconds>(now - g_press.started).count(),
-						RemoteCellLite::HeldCell() != nullptr);
+					if (cfg.verboseLog) {
+						logger::info("[SwitchPress] queued door={:08X} sinceSwitchMs={} held={}", doorID,
+							std::chrono::duration_cast<std::chrono::milliseconds>(now - g_press.started).count(),
+							RemoteCellLite::HeldCell() != nullptr);
+					}
 				}
 				return true;
 			}
@@ -982,12 +998,16 @@ namespace Portal::Scanner
 				// fToggleCooldownSec == 0 disables echo filtering entirely (see INI notes).
 				const float echoWindowSec = cfg.toggleCooldownSec;
 				if (echoWindowSec > 0.0f && sinceOpenSec < echoWindowSec) {
-					logger::info("[DoorIntercept] Filtered engine activation echo on our own portal door 0x{:08X} ({:.2f}s < {:.2f}s)",
-						doorID, sinceOpenSec, echoWindowSec);
+					if (cfg.verboseLog) {
+						logger::info("[DoorIntercept] Filtered engine activation echo on our own portal door 0x{:08X} ({:.2f}s < {:.2f}s)",
+							doorID, sinceOpenSec, echoWindowSec);
+					}
 					return true;  // never BeginClose inside the echo window
 				}
 				if (DoorGeometry::IsOpenOrOpening()) {
-					logger::info("[DoorIntercept] Closing open portal door 0x{:08X}", doorID);
+					if (cfg.verboseLog) {
+						logger::info("[DoorIntercept] Closing open portal door 0x{:08X}", doorID);
+					}
 					DoorGeometry::BeginClose(cfg.doorOpenDurationSec);
 				}
 				return true;
@@ -996,17 +1016,21 @@ namespace Portal::Scanner
 		}
 
 		if (!policyAllow || doorID == 0) {
-			if (hostExit || hostShop)
-				logger::info("[StreetCheck] host door={:08X} from={:08X} dest={:08X} innExit={} shop={}",
-					doorID, hostCellID, a_ctx.destCellFormID, hostExit, hostShop);
-			if (!fromInterior && !toInterior && cfg.allowCityGates)
-				logger::info("[CityGate] host door={:08X} held={:08X} ready={} flags=0x{:X}",
-					doorID, RemoteCellLite::HeldDoor(), RemoteCellLite::IsReady(), a_ctx.policyFlags);
+			if (cfg.verboseLog) {
+				if (hostExit || hostShop)
+					logger::info("[StreetCheck] host door={:08X} from={:08X} dest={:08X} innExit={} shop={}",
+						doorID, hostCellID, a_ctx.destCellFormID, hostExit, hostShop);
+				if (!fromInterior && !toInterior && cfg.allowCityGates)
+					logger::info("[CityGate] host door={:08X} held={:08X} ready={} flags=0x{:X}",
+						doorID, RemoteCellLite::HeldDoor(), RemoteCellLite::IsReady(), a_ctx.policyFlags);
+			}
 			if (RemoteCellLite::HeldCell()) {
 				const bool immediateRelease = RemoteCellLite::HeldIsExterior() ||
 				                              (RemoteCellLite::HeldCell()->GetFormID() == a_ctx.destCellFormID);
-				logger::info("[DoorIntercept] Non-portal door 0x{:08X} (flags=0x{:X}); releasing held space and handing to LoadingFlow",
-					doorID, a_ctx.policyFlags);
+				if (cfg.verboseLog) {
+					logger::info("[DoorIntercept] Non-portal door 0x{:08X} (flags=0x{:X}); releasing held space and handing to LoadingFlow",
+						doorID, a_ctx.policyFlags);
+				}
 				ClosePortalImmediate();
 				const bool hostGate = !fromInterior && !toInterior && !RemoteCellLite::IsReady() &&
 					RemoteCellLite::HoldingCityGate() && PolicyEligible(a_ctx, false) &&
@@ -1078,14 +1102,16 @@ namespace Portal::Scanner
 							spec.worldSpace = readyExteriorMatch ? RemoteCellLite::HeldWorldSpace() : nullptr;
 							spec.weatherView = ++g_weatherView;
 							NativeRenderLite::SetDoor(spec);
-							if (gate)
+							if (gate && cfg.verboseLog)
 								logger::info("[CityGate] open door={:08X} linked={:08X} to={:08X} center={:08X} yawDelta={:.4f}",
 									doorID, mapping->linkedDoorID, spec.worldSpace->GetFormID(), resolvedDestID, mapping->yawDelta);
 							g_openDestCellID = resolvedDestID;
 							g_openSourceDoorID = a_ctx.sourceDoorFormID;
 							g_doorwayOpenedAt = Clock::now();
-							logger::info("[DoorIntercept] LIVE DOORWAY OPEN ({}) -> door 0x{:08X}, destCell 0x{:08X}",
-								readyExteriorMatch ? "EXTERIOR" : "INTERIOR", doorID, resolvedDestID);
+							if (cfg.verboseLog) {
+								logger::info("[DoorIntercept] LIVE DOORWAY OPEN ({}) -> door 0x{:08X}, destCell 0x{:08X}",
+									readyExteriorMatch ? "EXTERIOR" : "INTERIOR", doorID, resolvedDestID);
+							}
 							return true;
 						}
 					}
@@ -1095,14 +1121,18 @@ namespace Portal::Scanner
 			}
 
 			if (gate) {
-				logger::info("[CityGate] host door={:08X} reason=geometryOrMerge", doorID);
+				if (cfg.verboseLog) {
+					logger::info("[CityGate] host door={:08X} reason=geometryOrMerge", doorID);
+				}
 				ClosePortalImmediate();
 				RemoteCellLite::Release(false, true);
 				RemoteCellLite::FlushPendingDetaches(true);
 				return false;
 			}
-			logger::info("[DoorIntercept] READY HOT CUT ({}) -> door 0x{:08X}, destCell 0x{:08X}",
-				readyExteriorMatch ? "EXTERIOR" : "INTERIOR", doorID, resolvedDestID);
+			if (cfg.verboseLog) {
+				logger::info("[DoorIntercept] READY HOT CUT ({}) -> door 0x{:08X}, destCell 0x{:08X}",
+					readyExteriorMatch ? "EXTERIOR" : "INTERIOR", doorID, resolvedDestID);
+			}
 			SeamlessTravel::RequestDoorTransition(doorID, resolvedDestID, a_ctx.sourceDoorFormID);
 			return true;
 		}
@@ -1114,12 +1144,14 @@ namespace Portal::Scanner
 			// never collides with half-attached cells left in g_pendingDetaches.
 			const bool immediateRelease = RemoteCellLite::HeldIsExterior() || !toInterior ||
 			                              (RemoteCellLite::HeldCell()->GetFormID() == a_ctx.destCellFormID);
-			logger::info("[DoorIntercept] FALLBACK to LoadingFlow -> door 0x{:08X}, destCell 0x{:08X} (held=0x{:08X}, ext={}, ready={}, elapsed={:.0f} ms)",
-				doorID, a_ctx.destCellFormID,
-				RemoteCellLite::HeldCell()->GetFormID(),
-				RemoteCellLite::HeldIsExterior(),
-				RemoteCellLite::IsReady(),
-				RemoteCellLite::ElapsedAttachMs());
+			if (cfg.verboseLog) {
+				logger::info("[DoorIntercept] FALLBACK to LoadingFlow -> door 0x{:08X}, destCell 0x{:08X} (held=0x{:08X}, ext={}, ready={}, elapsed={:.0f} ms)",
+					doorID, a_ctx.destCellFormID,
+					RemoteCellLite::HeldCell()->GetFormID(),
+					RemoteCellLite::HeldIsExterior(),
+					RemoteCellLite::IsReady(),
+					RemoteCellLite::ElapsedAttachMs());
+			}
 			RemoteCellLite::Release(false, immediateRelease);
 		} else if (cfg.verboseLog) {
 			logger::info("[DoorIntercept] Cold door 0x{:08X} (no pre-attached space); passing straight to LoadingFlow",

@@ -17,6 +17,9 @@ Stable baseline release (`R56` baseline merged with all multi-runtime AE `1.6.x`
   - Added `bSkipArcadiaWithAssetDoctor=1` so when `AssetDoctor.dll` is loaded, exterior entry into Arcadia's Cauldron (`000165B6`) yields cleanly to LoadingFlow.
 - **Preserved multi-runtime AE `1.6.x` / `1.7.x` support & `0.0.4` crash fixes:**
   - Retains all `0.0.4` fixes (`MainDepthStencilData()` `+0x2008` shift on AE `1.6.1130+`, direct `interiorCell`/`gridCells` door scanning avoiding `TES::ForEachReferenceInRange`, `HookDeviceCreateVertexShader` re-hook guard, early `SKSE::AllocTrampoline(2048)` in `SKSEPluginLoad`, and `VirtualQuery` hook-chain guards) across both `SE 1.5.97 + AE 1.6.x` and `AE 1.7.x` DLLs.
+  - Aligned `RemoteCellLite::StepAtEndOfFrame` `bhkWorld::toggleCollision` read to `Hooks::Offset(0xC5F9, 0xC5F9, 0xC5F9, 0xC701)` so AE `1.7.x` reads the shifted flag offset consistently with `RoomAttachHook`.
+- **Lean release logging & reduced door-open overhead:**
+  - Gated per-doorway scene/bone diagnostic walks in `MergeToWorld` and high-frequency runtime `info` logs behind `bVerboseLog=1`, and switched default log auto-flush from `info` to `warn` (with explicit flushes after `SKSEPluginLoad` and `kDataLoaded`) to eliminate unnecessary main-thread I/O during normal gameplay while preserving startup/hook/warning logs.
 - **Verification note:** Core gameplay and individual SE `1.5.97` regressions (R32 lighting/weather/clipping, Bannered Mare host exit, front-door reopen manager preservation, and 96-slot interior NPC re-check) were verified in game on Skyrim SE `1.5.97`; offline test suites (`MotionReadbackTest`, `PortalMenuTest`, `ThresholdRenderTest`) pass on `1.0.0`. Full combined `1.0.0` regression and AE `1.6.x` / `1.7.x` builds remain unverified in game.
 
 ## [0.0.4] — 2026-12-17

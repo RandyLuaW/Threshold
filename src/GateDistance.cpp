@@ -59,7 +59,7 @@ namespace Portal::GateDistance
 			auto* world = provider == id ? target : parent;
 			const auto* edid = world ? world->GetFormEditorID() : nullptr;
 			const bool valid = provider && edid && Editor(provider) == edid;
-			if (report)
+			if (report && Config::Get().verboseLog)
 				SKSE::log::info("[GateLOD] source batch={} door={:08X} target={:08X} parent={:08X} flags={:04X} inherit={} provider={:08X} verified={}",
 					key.batch, key.link.sourceDoor, id, parentID, target->parentUseFlags.underlying(), useParent, provider, valid);
 			return valid ? provider : 0;
@@ -193,8 +193,9 @@ namespace Portal::GateDistance
 		staged.plan = GateVisibility::Build(key, staged.provider);
 		if (staged.plan.count) staged.root.reset(RE::NiNode::Create());
 		if (staged.root) staged.root->name = "LFGateDistance";
-		SKSE::log::info("[GateLOD] plan batch={} door={:08X} grid=({},{}) dir=({},{}) files={} root={}",
-			key.batch, key.link.sourceDoor, key.link.x, key.link.y, key.dx, key.dy, staged.plan.count, !!staged.root);
+		if (Config::Get().verboseLog)
+			SKSE::log::info("[GateLOD] plan batch={} door={:08X} grid=({},{}) dir=({},{}) files={} root={}",
+				key.batch, key.link.sourceDoor, key.link.x, key.link.y, key.dx, key.dy, staged.plan.count, !!staged.root);
 	}
 
 	void Pump(const Key& key, RE::TESWorldSpace* world)
@@ -248,9 +249,10 @@ namespace Portal::GateDistance
 			aligned = depth > kCell && depth < 4.0f * kCell && std::abs(n.z) < 0.001f &&
 			          n.x * ap.inward.x + n.y * ap.inward.y > 0.69f;
 		}
-		SKSE::log::info("[GateLOD] merge batch={} door={:08X} files={}/{} attempted={} loaded={} bytes={} clones={} valid={} aligned={}",
-			key.batch, key.link.sourceDoor, staged.cursor, staged.plan.count, staged.attempted, staged.loaded, staged.bytes,
-			staged.count, valid, aligned);
+		if (Config::Get().verboseLog)
+			SKSE::log::info("[GateLOD] merge batch={} door={:08X} files={}/{} attempted={} loaded={} bytes={} clones={} valid={} aligned={}",
+				key.batch, key.link.sourceDoor, staged.cursor, staged.plan.count, staged.attempted, staged.loaded, staged.bytes,
+				staged.count, valid, aligned);
 		return aligned ? staged.root.get() : nullptr;
 	}
 
@@ -266,8 +268,9 @@ namespace Portal::GateDistance
 			return;
 		}
 		published.store(staged.root.get(), std::memory_order_release);
-		SKSE::log::info("[GateLOD] attached batch={} slot={} shapes={} boundary=({:.0f},{:.0f}) normal=({:.3f},{:.3f})",
-			staged.key.batch, slot, staged.count, staged.point.x, staged.point.y, staged.normal.x, staged.normal.y);
+		if (Config::Get().verboseLog)
+			SKSE::log::info("[GateLOD] attached batch={} slot={} shapes={} boundary=({:.0f},{:.0f}) normal=({:.3f},{:.3f})",
+				staged.key.batch, slot, staged.count, staged.point.x, staged.point.y, staged.normal.x, staged.normal.y);
 	}
 
 	void Track()

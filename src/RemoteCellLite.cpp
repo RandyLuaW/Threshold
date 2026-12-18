@@ -1298,8 +1298,10 @@ namespace Portal::RemoteCellLite
 				        cfg.allowCityGates && cfg.recoverColdCityGates, g_heldColdExterior, targetCell == g_heldCell, loaded)) {
 					// Update already loads this exact door at READY. Do not create a
 					// borrowed model in the first slice if the host might take over.
-					logger::info("[GateModel] defer batch={} ref={:08X} cell={:08X} until=ready",
-						a_batch, id, targetCell->GetFormID());
+					if (cfg.verboseLog) {
+						logger::info("[GateModel] defer batch={} ref={:08X} cell={:08X} until=ready",
+							a_batch, id, targetCell->GetFormID());
+					}
 					return RE::BSContainer::ForEachResult::kContinue;
 				}
 				if (loaded) {
@@ -1340,8 +1342,10 @@ namespace Portal::RemoteCellLite
 						if (g_deferredWater.batch) {
 							const auto surface = WaterSurface(a_ref, targetCell, a_worldSpace);
 							const bool tracked = g_deferredWater.Remember(surface);
-							logger::info("[SweptWater] defer batch={} ref={:08X} base={:08X} water={:08X} cell={:08X} tracked={}",
-								a_batch, id, base->GetFormID(), water->GetFormID(), targetCell->GetFormID(), tracked);
+							if (cfg.verboseLog) {
+								logger::info("[SweptWater] defer batch={} ref={:08X} base={:08X} water={:08X} cell={:08X} tracked={}",
+									a_batch, id, base->GetFormID(), water->GetFormID(), targetCell->GetFormID(), tracked);
+							}
 						}
 						if (cfg.verboseLog) {
 							logger::info("[ColdWater] defer batch={} ref={:08X} base={:08X} water={:08X} cell={:08X}",
@@ -1373,14 +1377,16 @@ namespace Portal::RemoteCellLite
 				return RE::BSContainer::ForEachResult::kContinue;
 			});
 
-			if (g_heldColdExterior && cfg.deferColdWater) {
-				logger::info("[ColdWater] scan batch={} center={:08X} persistentDetached={} deferred={}",
-					a_batch, g_heldCell->GetFormID(), persistentDetached, deferredWater);
+			if (cfg.verboseLog) {
+				if (g_heldColdExterior && cfg.deferColdWater) {
+					logger::info("[ColdWater] scan batch={} center={:08X} persistentDetached={} deferred={}",
+						a_batch, g_heldCell->GetFormID(), persistentDetached, deferredWater);
+				}
+				logger::info("[RemoteCell] Exterior persistent scan ({}): adoptedNow={} (unparented={}, reparented={}), alreadyHeld={}, liveSkip={}, asyncQueued={}, slicedSync={}, actors={}",
+					a_worldSpace->GetFormEditorID() ? a_worldSpace->GetFormEditorID() : "unnamed",
+					adoptedUnparented + adoptedReparented, adoptedUnparented, adoptedReparented,
+					alreadyInHeld, skippedLiveWorld, queuedAsync, queuedSync, persistentActors);
 			}
-			logger::info("[RemoteCell] Exterior persistent scan ({}): adoptedNow={} (unparented={}, reparented={}), alreadyHeld={}, liveSkip={}, asyncQueued={}, slicedSync={}, actors={}",
-				a_worldSpace->GetFormEditorID() ? a_worldSpace->GetFormEditorID() : "unnamed",
-				adoptedUnparented + adoptedReparented, adoptedUnparented, adoptedReparented,
-				alreadyInHeld, skippedLiveWorld, queuedAsync, queuedSync, persistentActors);
 		}
 
 		void StillSubtreeCollisions(RE::NiAVObject* a_root, bool a_resetFirst)
@@ -1664,7 +1670,7 @@ namespace Portal::RemoteCellLite
 					}
 				}
 			}
-			if (updated > 0 || unfixed > 0) {
+			if ((updated > 0 || unfixed > 0) && Config::Get().verboseLog) {
 				logger::info("[RemoteCell] Exterior post-merge refresh: updated={} unfixed={} (t={:.2f}s)",
 					updated, unfixed, g_exteriorMergedSec);
 			}
@@ -1889,7 +1895,7 @@ namespace Portal::RemoteCellLite
 				if (matchPlayerRoom) {
 					return matchPlayerRoom;
 				}
-				if (roomCount > 0) {
+				if (roomCount > 0 && Config::Get().verboseLog) {
 					logger::info("[RemoteCell] Door 0x{:08X} is outside all {} room(s) in host cell; attaching under cell traversal slot",
 						a_sourceDoor->GetFormID(), roomCount);
 				}
@@ -2017,7 +2023,9 @@ namespace Portal::RemoteCellLite
 			if (!slots[0] || !slots[3] || !slots[0]->AsNode() || !slots[3]->AsNode()) return;
 			run.Open(PreviewKey(cell), PreviewKey(slots[0].get()), PreviewKey(slots[3].get()));
 			run.Tick();
-			logger::info("[ActorDispatch] open door={:08X} cell={:08X} index={}", g_heldDoor, g_heldCell->GetFormID(), index);
+			if (cfg.verboseLog) {
+				logger::info("[ActorDispatch] open door={:08X} cell={:08X} index={}", g_heldDoor, g_heldCell->GetFormID(), index);
+			}
 		}
 
 		void EndInteriorCull()
@@ -2025,10 +2033,12 @@ namespace Portal::RemoteCellLite
 			auto& run = InteriorActors::previewCull;
 			if (!run.Cell()) return;
 			const auto s = run.Close();
-			logger::info("[ActorDispatch] close door={:08X} ticks={} checks={} anchors={} natural={} submitted7={} "
-				"submitted2={} submitted5={} outside5={} overflow={} overlap={} peakModels={} capacity={}",
-				g_heldDoor, s.ticks, s.checks, s.anchors, s.natural, s.submitted7, s.submitted2, s.submitted5,
-				s.outside5, s.overflow, s.overlap, s.peakModels, InteriorActors::PreviewCull::capacity);
+			if (Config::Get().verboseLog) {
+				logger::info("[ActorDispatch] close door={:08X} ticks={} checks={} anchors={} natural={} submitted7={} "
+					"submitted2={} submitted5={} outside5={} overflow={} overlap={} peakModels={} capacity={}",
+					g_heldDoor, s.ticks, s.checks, s.anchors, s.natural, s.submitted7, s.submitted2, s.submitted5,
+					s.outside5, s.overflow, s.overlap, s.peakModels, InteriorActors::PreviewCull::capacity);
+			}
 		}
 
 		template <int Tag>
@@ -3841,8 +3851,10 @@ namespace Portal::RemoteCellLite
 				                      : 0;
 				LightScene::Dispose(g_handedRoomLights);
 				g_handedRoomShadowLights.clear();
-				logger::info("[RemoteCell] RoomAttachHook handed {} cleanly to engine (lights {}/{}, shadowLights={})",
-					DescribeCell(a_cell), given, totalHeld, shadowCount);
+				if (Config::Get().verboseLog) {
+					logger::info("[RemoteCell] RoomAttachHook handed {} cleanly to engine (lights {}/{}, shadowLights={})",
+						DescribeCell(a_cell), given, totalHeld, shadowCount);
+				}
 			}
 			static inline REL::Relocation<decltype(Thunk)> func;
 		};
@@ -3854,8 +3866,10 @@ namespace Portal::RemoteCellLite
 				if (a_cell && a_cell == std::exchange(g_roomTaken, nullptr)) {
 					if (g_actorArrival.batch) ReadActors(g_actorArrival, a_cell, "beforeVM");
 					const auto refCount = TellScriptsOfArrival(a_cell);
-					logger::info("[RemoteCell] RoomFinishHook completed arrival for {} (VM events for {} ref(s))",
-						DescribeCell(a_cell), refCount);
+					if (Config::Get().verboseLog) {
+						logger::info("[RemoteCell] RoomFinishHook completed arrival for {} (VM events for {} ref(s))",
+							DescribeCell(a_cell), refCount);
+					}
 					return 1;
 				}
 				return func(a_cell, a_arg2);
@@ -4058,7 +4072,7 @@ namespace Portal::RemoteCellLite
 					auto* root = cell ? Cell3D(cell) : nullptr;
 					if (!root || !g_scene || root->parent != g_scene.get() || !IsDescendantOf(obj, root)) continue;
 					const auto key = GateIdentity(ref, cell, world);
-					if (g_gateCut.Add(key, id)) {
+					if (g_gateCut.Add(key, id) && Config::Get().verboseLog) {
 						logger::info("[GateModel] selected batch={} ref={:08X} cell={:08X} center={:08X} world={:08X} peer={:08X}",
 							g_gateCut.serial, id, key.cell, g_gateCut.center, key.world, key.linked);
 					}
@@ -4130,16 +4144,20 @@ namespace Portal::RemoteCellLite
 				auto* obj = ref ? ref->Get3D(false) : nullptr;
 				const auto* reason = entry.Take(current, enabled, match, activeCenter && cell, obj != nullptr, obj && obj->parent);
 				if (reason || !cell || !ref || !obj || obj->parent || reinterpret_cast<std::uintptr_t>(obj) != key.root) {
-					logger::info("[GateModel] skip batch={} ref={:08X} cell={:08X} reason={}",
-						pending.serial, key.ref, key.cell, reason ? reason : "changed");
+					if (Config::Get().verboseLog) {
+						logger::info("[GateModel] skip batch={} ref={:08X} cell={:08X} reason={}",
+							pending.serial, key.ref, key.cell, reason ? reason : "changed");
+					}
 					continue;
 				}
 				auto* root = Cell3D(cell);
 				AttachRef3DToCell(cell, ref);
 				const bool restored = ref->Get3D(false) == obj && obj->parent && root && Cell3D(cell) == root &&
 					IsDescendantOf(obj, root) && IsDescendantOf(root, tes->objRoot);
-				logger::info("[GateModel] attach batch={} ref={:08X} cell={:08X} restored={}",
-					pending.serial, key.ref, key.cell, restored);
+				if (Config::Get().verboseLog) {
+					logger::info("[GateModel] attach batch={} ref={:08X} cell={:08X} restored={}",
+						pending.serial, key.ref, key.cell, restored);
+				}
 				if (restored) {
 					RE::NiUpdateData update{ CurrentEngineAnimTime(), RE::NiUpdateData::Flag::kNone };
 					obj->Update(update);
@@ -4196,7 +4214,9 @@ namespace Portal::RemoteCellLite
 				cfg.enabled && cfg.recoverBorrowedModels);
 			if (rows.empty() || !world || !center || !tes || TesWorldSpace(tes) != world || !tes->objRoot ||
 			    !grid || !grid->cells || grid->length <= 0 || grid->length > 64) {
-				logger::info("[BorrowedModel] skip batch={} reason=emptyOrDestination", serial);
+				if (cfg.verboseLog) {
+					logger::info("[BorrowedModel] skip batch={} reason=emptyOrDestination", serial);
+				}
 				return;
 			}
 			const auto n = static_cast<std::uint32_t>(grid->length * grid->length);
@@ -4212,7 +4232,9 @@ namespace Portal::RemoteCellLite
 				for (std::uint32_t i = 0; i < n; ++i)
 					if (grid->cells[i] == center && activeRoot(center)) { live = true; break; }
 				if (!live) {
-					logger::info("[BorrowedModel] skip batch={} reason=centerInactive", serial);
+					if (cfg.verboseLog) {
+						logger::info("[BorrowedModel] skip batch={} reason=centerInactive", serial);
+					}
 					return;
 				}
 			}
@@ -4248,19 +4270,21 @@ namespace Portal::RemoteCellLite
 						result = "failed";
 					}
 				} else ++count.changed;
-				if (Drawbridge::Variant(key.ref) || (cfg.verboseLog && result == std::string_view("failed")))
+				if (cfg.verboseLog && (Drawbridge::Variant(key.ref) || result == std::string_view("failed")))
 					logger::info("[BorrowedModel] ref batch={} kind={} ref={:08X} base={:08X} cell={:08X} result={}",
 						serial, BorrowedRecovery::labels[k], key.ref, key.base, key.cell, result);
 			}
-			for (std::size_t i = 1; i < totals.size(); ++i) {
-				const auto& c = totals[i];
-				if (!c.candidates) continue;
-				logger::info("[BorrowedModel] summary batch={} kind={} candidates={} inactiveCell={} changed={} parented={} "
-					"attempted={} restored={} failed={}", serial, BorrowedRecovery::labels[i], c.candidates, c.outside,
-					c.changed, c.parented, c.attempted, c.restored, c.attempted - c.restored);
+			if (cfg.verboseLog) {
+				for (std::size_t i = 1; i < totals.size(); ++i) {
+					const auto& c = totals[i];
+					if (!c.candidates) continue;
+					logger::info("[BorrowedModel] summary batch={} kind={} candidates={} inactiveCell={} changed={} parented={} "
+						"attempted={} restored={} failed={}", serial, BorrowedRecovery::labels[i], c.candidates, c.outside,
+						c.changed, c.parented, c.attempted, c.restored, c.attempted - c.restored);
+				}
+				logger::info("[BorrowedModel] end batch={} candidates={} elapsedMs={:.3f}", serial, rows.size(),
+					std::chrono::duration<double, std::milli>(Clock::now() - started).count());
 			}
-			logger::info("[BorrowedModel] end batch={} candidates={} elapsedMs={:.3f}", serial, rows.size(),
-				std::chrono::duration<double, std::milli>(Clock::now() - started).count());
 		}
 
 		void RestoreBorrowedPersistentFromCells(
@@ -4367,7 +4391,7 @@ namespace Portal::RemoteCellLite
 					}
 				}
 			}
-			if (a_cold && (options.trees || options.waterActivators)) {
+			if (a_cold && (options.trees || options.waterActivators) && Config::Get().verboseLog) {
 				logger::info("[ColdScenery] selected center={:08X} trees={} water=0 waterUnknown={} waterMode={}",
 					a_cold->center, trees, waterUnknown, options.waterActivators ? "observeOnly" : "off");
 			}
@@ -4432,8 +4456,10 @@ namespace Portal::RemoteCellLite
 						if (surface.ref && !obj3D->parent && a_ref->Get3D(false) == obj3D) {
 							if (const auto hit = a_deferred->Confirm(surface, true)) {
 								a_pending->ids.push_back(*hit);
-								logger::info("[SweptWater] detached batch={} ref={:08X} base={:08X} water={:08X} cell={:08X}",
-									hit->sweepBatch, hit->ref, hit->base, hit->source.water, hit->source.cell);
+								if (Config::Get().verboseLog) {
+									logger::info("[SweptWater] detached batch={} ref={:08X} base={:08X} water={:08X} cell={:08X}",
+										hit->sweepBatch, hit->ref, hit->base, hit->source.water, hit->source.cell);
+								}
 							}
 						}
 						if (a_trace && !obj3D->parent)
@@ -4470,9 +4496,11 @@ namespace Portal::RemoteCellLite
 			if (candidates.empty() || !world || !center || center->IsInteriorCell() ||
 			    !tes || TesWorldSpace(tes) != world || !tes->objRoot || !tes->gridCells ||
 			    !tes->gridCells->cells || !tes->gridCells->length || tes->gridCells->length > 64) {
-				logger::info("[ColdStatics] skipped center={:08X} arrived={:08X} candidates={} reason={}",
-					expected, center ? center->GetFormID() : 0u, selected,
-					!selected ? "empty" : candidates.empty() ? "destinationOrDisabled" : "inactiveGrid");
+				if (cfg.verboseLog) {
+					logger::info("[ColdStatics] skipped center={:08X} arrived={:08X} candidates={} reason={}",
+						expected, center ? center->GetFormID() : 0u, selected,
+						!selected ? "empty" : candidates.empty() ? "destinationOrDisabled" : "inactiveGrid");
+				}
 				return;
 			}
 
@@ -4498,7 +4526,9 @@ namespace Portal::RemoteCellLite
 					if (cell == center) haveCenter = true;
 				}
 				if (!haveCenter) {
-					logger::info("[ColdStatics] skipped center={:08X} candidates={} reason=inactiveCenter", expected, candidates.size());
+					if (cfg.verboseLog) {
+						logger::info("[ColdStatics] skipped center={:08X} candidates={} reason=inactiveCenter", expected, candidates.size());
+					}
 					return;
 				}
 			}
@@ -4548,7 +4578,7 @@ namespace Portal::RemoteCellLite
 				AttachRef3DToCell(cell, ref);
 				auto* attached = ref->Get3D(false);
 				const bool restored = attached && attached->parent && activeRoot(cell) == root && IsDescendantOf(attached, root);
-				if (fromSweep) {
+				if (fromSweep && cfg.verboseLog) {
 					logger::info("[SweptWater] attach batch={} ref={:08X} base={:08X} water={:08X} cell={:08X} restored={}",
 						sweepBatch, id.ref, id.base, id.source.water, id.source.cell, restored);
 				} else if ((isTree || isWater) && cfg.verboseLog) {
@@ -4565,20 +4595,22 @@ namespace Portal::RemoteCellLite
 				FlattenSubtreeMotion(attached);
 				++count.restored;
 			}
-			logger::info("[ColdStatics] center={:08X} candidates={} skipped={} outside={} attempted={} restored={} failed={} elapsedMs={:.3f} "
-				"alreadyParented={} noModel={} changed={} wrongBranch={}",
-				center->GetFormID(), stat.selected, stat.skipped, stat.outside, stat.attempted, stat.restored, stat.failed,
-				std::chrono::duration<double, std::milli>(Clock::now() - started).count(),
-				stat.alreadyParented, stat.noModel, stat.changed, stat.wrongBranch);
-			const auto report = [&](const char* kind, const Counts& c) {
-				logger::info("[ColdScenery] summary kind={} center={:08X} candidates={} skipped={} outside={} attempted={} "
-					"restored={} failed={} alreadyParented={} noModel={} changed={} wrongBranch={}",
-					kind, expected, c.selected, c.skipped, c.outside, c.attempted, c.restored, c.failed,
-					c.alreadyParented, c.noModel, c.changed, c.wrongBranch);
-			};
-			if (options.trees) report("TREE", tree);
-			if (options.waterActivators) report("ACTI", water);
-			if (restoreWater) report("sweptWater", sweptWater);
+			if (cfg.verboseLog) {
+				logger::info("[ColdStatics] center={:08X} candidates={} skipped={} outside={} attempted={} restored={} failed={} elapsedMs={:.3f} "
+					"alreadyParented={} noModel={} changed={} wrongBranch={}",
+					center->GetFormID(), stat.selected, stat.skipped, stat.outside, stat.attempted, stat.restored, stat.failed,
+					std::chrono::duration<double, std::milli>(Clock::now() - started).count(),
+					stat.alreadyParented, stat.noModel, stat.changed, stat.wrongBranch);
+				const auto report = [&](const char* kind, const Counts& c) {
+					logger::info("[ColdScenery] summary kind={} center={:08X} candidates={} skipped={} outside={} attempted={} "
+						"restored={} failed={} alreadyParented={} noModel={} changed={} wrongBranch={}",
+						kind, expected, c.selected, c.skipped, c.outside, c.attempted, c.restored, c.failed,
+						c.alreadyParented, c.noModel, c.changed, c.wrongBranch);
+				};
+				if (options.trees) report("TREE", tree);
+				if (options.waterActivators) report("ACTI", water);
+				if (restoreWater) report("sweptWater", sweptWater);
+			}
 			TraceStaticOwnership("recovered");
 		}
 
@@ -4791,8 +4823,10 @@ namespace Portal::RemoteCellLite
 		}
 
 		RecordInteriorQueue("attach");
-		logger::info("[RemoteCell] Pre-attaching {} via door 0x{:08X} (actorsHigh={}, adoptedLights={})",
-			DescribeCell(a_cell), a_doorID, promoted, adopted);
+		if (Config::Get().verboseLog) {
+			logger::info("[RemoteCell] Pre-attaching {} via door 0x{:08X} (actorsHigh={}, adoptedLights={})",
+				DescribeCell(a_cell), a_doorID, promoted, adopted);
+		}
 		return true;
 	}
 
@@ -5093,7 +5127,7 @@ namespace Portal::RemoteCellLite
 		g_heldIsExterior = true;
 		g_heldColdExterior = coldExteriorLoad;
 		g_cityGate = gate;
-		if (cityGate) {
+		if (cityGate && Config::Get().verboseLog) {
 			logger::info("[CityGate] preview door={:08X} linked={:08X} from={:08X} to={:08X} grid=({},{}) center={:08X} cells={}",
 				gate.sourceDoor, gate.linkedDoor, gate.sourceWorld, gate.destinationWorld, gate.x, gate.y,
 				g_heldCell->GetFormID(), g_heldCells.size());
@@ -5146,9 +5180,11 @@ namespace Portal::RemoteCellLite
 			}
 		}
 
-		logger::info("[RemoteCell] Pre-attaching EXTERIOR '{}' grid ({},{}) center {} via door 0x{:08X} (cells={}/{}, skipped={}, cold={}, lands={}, adoptedLights={})",
-			a_worldSpace->GetFormEditorID() ? a_worldSpace->GetFormEditorID() : "unnamed",
-			a_gx, a_gy, DescribeCell(g_heldCell), doorID, g_heldCells.size(), offsets.size(), skippedCells, coldExteriorLoad, landsBuilt, adoptedLights);
+		if (Config::Get().verboseLog) {
+			logger::info("[RemoteCell] Pre-attaching EXTERIOR '{}' grid ({},{}) center {} via door 0x{:08X} (cells={}/{}, skipped={}, cold={}, lands={}, adoptedLights={})",
+				a_worldSpace->GetFormEditorID() ? a_worldSpace->GetFormEditorID() : "unnamed",
+				a_gx, a_gy, DescribeCell(g_heldCell), doorID, g_heldCells.size(), offsets.size(), skippedCells, coldExteriorLoad, landsBuilt, adoptedLights);
+		}
 		return true;
 	}
 
@@ -5220,8 +5256,10 @@ namespace Portal::RemoteCellLite
 		const auto next = event.eventType == kLF_Event_Armed ? Phase::Armed :
 			event.eventType == kLF_Event_Cut ? Phase::Cut : Phase::Idle;
 		const bool matched = watch.Advance(next, event.doorFormID, event.fromCellFormID, event.destCellFormID, Clock::now());
-		logger::info("[GateFallback] event batch={} type={} door={:08X} from={:08X} dest={:08X} matched={}",
-			serial, event.eventType, event.doorFormID, event.fromCellFormID, event.destCellFormID, matched);
+		if (Config::Get().verboseLog) {
+			logger::info("[GateFallback] event batch={} type={} door={:08X} from={:08X} dest={:08X} matched={}",
+				serial, event.eventType, event.doorFormID, event.fromCellFormID, event.destCellFormID, matched);
+		}
 		if (!matched) CancelGateFallback();
 	}
 
@@ -5232,7 +5270,9 @@ namespace Portal::RemoteCellLite
 		const auto now = Clock::now();
 		const auto& cfg = Config::Get();
 		if (now >= watch.expires || !cfg.enabled || !cfg.allowCityGates || !cfg.recoverCityGateFallback) {
-			logger::info("[GateFallback] discard batch={} reason=expiredOrDisabled", watch.serial);
+			if (cfg.verboseLog) {
+				logger::info("[GateFallback] discard batch={} reason=expiredOrDisabled", watch.serial);
+			}
 			CancelGateFallback();
 			return;
 		}
@@ -5257,19 +5297,25 @@ namespace Portal::RemoteCellLite
 		const auto serial = watch.serial;
 		if (!watch.Consume(world->GetFormID(), cell->GetFormID(), active, now)) {
 			if (!watch.serial) {
-				logger::info("[GateFallback] discard batch={} reason=destination", serial);
+				if (cfg.verboseLog) {
+					logger::info("[GateFallback] discard batch={} reason=destination", serial);
+				}
 				CancelGateFallback();
 			}
 			return;
 		}
 		auto host = std::exchange(g_hostGate, {});
-		logger::info("[GateFallback] arrived batch={} world={:08X} center={:08X} gates={} borrowed={}",
-			serial, world->GetFormID(), cell->GetFormID(), host.gates.count, host.models.rows.size());
+		if (cfg.verboseLog) {
+			logger::info("[GateFallback] arrived batch={} world={:08X} center={:08X} gates={} borrowed={}",
+				serial, world->GetFormID(), cell->GetFormID(), host.gates.count, host.models.rows.size());
+		}
 		TraceScenery(host.scenery, "hostArrived");
 		RecoverGateModels(player, host.gates);
 		if (host.models.serial) {
-			logger::info("[BorrowedModel] selected batch={} world={:08X} center={:08X} candidates={}",
-				serial, host.models.world, host.models.center, host.models.rows.size());
+			if (cfg.verboseLog) {
+				logger::info("[BorrowedModel] selected batch={} world={:08X} center={:08X} candidates={}",
+					serial, host.models.world, host.models.center, host.models.rows.size());
+			}
 			RecoverBorrowedModels(player, host.models);
 		}
 		TraceScenery(host.scenery, "hostRecovered");
@@ -5546,15 +5592,17 @@ namespace Portal::RemoteCellLite
 			}
 			g_ready = true;
 			RecordInteriorQueue("ready");
-			const double ms = std::chrono::duration<double, std::milli>(Clock::now() - g_attachedAt).count();
-			logger::info("[RemoteCell] Pre-attach READY: {} (exterior={}, cells={}, persistentAdopted={}) in {:.1f} ms (queued={}, stuckTimedOut={})",
-				DescribeCell(g_heldCell), g_heldIsExterior, g_heldCells.size(), g_borrowedPersistent.size(),
-				ms, queued, (!queueEmpty && quiet));
-			if (HoldingCityGate()) {
-				auto* linked = RE::TESForm::LookupByID<RE::TESObjectREFR>(g_cityGate.linkedDoor);
-				auto* root = linked ? linked->Get3D(false) : nullptr;
-				logger::info("[CityGate] ready door={:08X} linked={:08X} linkedInPreview={} elapsedMs={:.0f} queued={}",
-					g_cityGate.sourceDoor, g_cityGate.linkedDoor, root && IsUnderAnyHeldCell(root), ms, queued);
+			if (cfg.verboseLog) {
+				const double ms = std::chrono::duration<double, std::milli>(Clock::now() - g_attachedAt).count();
+				logger::info("[RemoteCell] Pre-attach READY: {} (exterior={}, cells={}, persistentAdopted={}) in {:.1f} ms (queued={}, stuckTimedOut={})",
+					DescribeCell(g_heldCell), g_heldIsExterior, g_heldCells.size(), g_borrowedPersistent.size(),
+					ms, queued, (!queueEmpty && quiet));
+				if (HoldingCityGate()) {
+					auto* linked = RE::TESForm::LookupByID<RE::TESObjectREFR>(g_cityGate.linkedDoor);
+					auto* root = linked ? linked->Get3D(false) : nullptr;
+					logger::info("[CityGate] ready door={:08X} linked={:08X} linkedInPreview={} elapsedMs={:.0f} queued={}",
+						g_cityGate.sourceDoor, g_cityGate.linkedDoor, root && IsUnderAnyHeldCell(root), ms, queued);
+				}
 			}
 			if (g_heldIsExterior) {
 				if (HoldingCityGate()) TraceGateModel("sourceReady", g_previewScenery.serial, g_cityGate.sourceDoor);
@@ -5595,7 +5643,9 @@ namespace Portal::RemoteCellLite
 		if (!vtbl || !vtbl[0x32]) {
 			return;
 		}
-		if (!world->toggleCollision) {
+		// Match RoomAttachHook: bhkWorld::toggleCollision shifted from +0xC5F9 to +0xC701 on AE >= 1.7.99.
+		const auto toggleOffset = Hooks::Offset<std::uintptr_t>(0xC5F9, 0xC5F9, 0xC5F9, 0xC701);
+		if (*(reinterpret_cast<const std::uint8_t*>(world) + toggleOffset) == 0) {
 			return;
 		}
 		// SE 1.5.97 bhkWorld::vfunc[0x32] (RVA 0xDA64E0): steps the cell Havok world safely at EndOfFrame.
@@ -5690,7 +5740,7 @@ namespace Portal::RemoteCellLite
 					}
 				}
 			}
-			if (gate.sourceDoor) {
+			if (gate.sourceDoor && Config::Get().verboseLog) {
 				logger::info("[CityGate] release door={:08X} to={:08X} crossing={} ready={} savedGrid={} cells={}",
 					gate.sourceDoor, gate.destinationWorld, a_handOver, wasReady, saveGridMatches, cells.size());
 			}
@@ -5763,9 +5813,11 @@ namespace Portal::RemoteCellLite
 					}
 				}
 				g_handedPersistentIDs = std::move(ownedWithoutOrigParent);
-				logger::info("[RemoteCell] Handed {} exterior cell(s) directly to objRoot for GridReadyHook (detachedOutsideGrid={}, lights={}, persistent={}, restoredOrig={}, door=0x{:08X}, ready={})",
-					g_handedExterior.size(), extraDetached, g_handedExteriorLights.size(), g_handedPersistentIDs.size(),
-					borrowedPersistent.size() - g_handedPersistentIDs.size(), doorID, wasReady);
+				if (Config::Get().verboseLog) {
+					logger::info("[RemoteCell] Handed {} exterior cell(s) directly to objRoot for GridReadyHook (detachedOutsideGrid={}, lights={}, persistent={}, restoredOrig={}, door=0x{:08X}, ready={})",
+						g_handedExterior.size(), extraDetached, g_handedExteriorLights.size(), g_handedPersistentIDs.size(),
+						borrowedPersistent.size() - g_handedPersistentIDs.size(), doorID, wasReady);
+				}
 			} else {
 				LightScene::Clear(g_scene.get());
 				// No saved-grid handover. Keep ID-only recovery separate from g_handedPersistentIDs.
@@ -5799,7 +5851,7 @@ namespace Portal::RemoteCellLite
 					a_handOver && g_coldStatics.center ? &g_coldStatics : nullptr, gateBatch, audit,
 					borrowedBatch);
 				if (hostFallback) TraceScenery(g_hostGate.scenery, "hostAfterBorrow");
-				if (tracking) logger::info("[BorrowedModel] selected batch={} world={:08X} center={:08X} candidates={}",
+				if (tracking && cfg.verboseLog) logger::info("[BorrowedModel] selected batch={} world={:08X} center={:08X} candidates={}",
 					g_borrowedModels.serial, g_borrowedModels.world, g_borrowedModels.center, g_borrowedModels.rows.size());
 				if (!a_handOver && gate.linkedDoor) TraceGateModel("afterBorrow", g_previewScenery.serial, gate.linkedDoor);
 				// Only this crossing can issue swept-water candidates. Other sweep callers use neither queue.
@@ -5813,11 +5865,13 @@ namespace Portal::RemoteCellLite
 				if (hostFallback) {
 					const auto& host = g_hostGate;
 					const bool removed = host.gates.count && host.gates.entries[0].origin != GateRecovery::Origin::None;
-					logger::info("[GateFallback] released batch={} door={:08X} from={:08X} dest={:08X} peer={:08X} gateDetached={} borrowed={}",
-						host.watch.serial, gate.sourceDoor, host.watch.from, host.watch.center, gate.linkedDoor, removed, host.models.rows.size());
+					if (cfg.verboseLog) {
+						logger::info("[GateFallback] released batch={} door={:08X} from={:08X} dest={:08X} peer={:08X} gateDetached={} borrowed={}",
+							host.watch.serial, gate.sourceDoor, host.watch.from, host.watch.center, gate.linkedDoor, removed, host.models.rows.size());
+					}
 					if (!removed && host.models.rows.empty()) CancelGateFallback();
 				}
-				if (gateBatch) {
+				if (gateBatch && cfg.verboseLog) {
 					for (std::size_t i = 0; i < gateBatch->count; ++i) {
 						const auto& item = gateBatch->entries[i];
 						if (item.origin == GateRecovery::Origin::None) continue;
@@ -5826,7 +5880,7 @@ namespace Portal::RemoteCellLite
 							item.origin == GateRecovery::Origin::Borrowed ? "borrowed" : "sweep");
 					}
 				}
-				if (tracked) {
+				if (tracked && cfg.verboseLog) {
 					logger::info("[SweptWater] selected batch={} center={:08X} tracked={} candidates={}",
 						tracked->batch, g_coldStatics.center, tracked->count, g_coldStatics.ids.size() - beforeSweep);
 				}
@@ -5863,8 +5917,10 @@ namespace Portal::RemoteCellLite
 					}
 				}
 				if (swept) TraceScenery(g_staticTrace.scenery, "cellsDetached");
-				logger::info("[RemoteCell] Released exterior block around {} (door=0x{:08X}, handOverReq={}, saveGridOk={}, ready={}, deferred={}, immediate={}, unparentedPersistent={})",
-					DescribeCell(cell), doorID, a_handOver, saveGridMatches, wasReady, queuedCnt, immCnt, strandedDetached);
+				if (cfg.verboseLog) {
+					logger::info("[RemoteCell] Released exterior block around {} (door=0x{:08X}, handOverReq={}, saveGridOk={}, ready={}, deferred={}, immediate={}, unparentedPersistent={})",
+						DescribeCell(cell), doorID, a_handOver, saveGridMatches, wasReady, queuedCnt, immCnt, strandedDetached);
+				}
 			}
 		} else {
 			auto* cell3D = Cell3D(cell);
@@ -5879,8 +5935,10 @@ namespace Portal::RemoteCellLite
 				g_scene->DetachChild(cell3D);
 				KeptRoot()->AttachChild(cell3D, true);
 				g_handedRoom = cell;
-				logger::info("[RemoteCell] Handed {} (door 0x{:08X}, ready={}) to keptRoot for RoomAttachHook",
-					DescribeCell(cell), doorID, wasReady);
+				if (Config::Get().verboseLog) {
+					logger::info("[RemoteCell] Handed {} (door 0x{:08X}, ready={}) to keptRoot for RoomAttachHook",
+						DescribeCell(cell), doorID, wasReady);
+				}
 			} else {
 				LightScene::Clear(g_scene.get());
 				if (cell3D && cell3D->parent == g_scene.get() && (!player || cell != player->GetParentCell())) {
@@ -5893,16 +5951,20 @@ namespace Portal::RemoteCellLite
 						const int  queued = loaded ? (static_cast<int>(loaded->queuedRefCount) + static_cast<int>(loaded->criticalQueuedRefCount)) : 0;
 						const auto now = Clock::now();
 						g_pendingDetaches.push_back(PendingDetach{ cell, nullptr, doorID, wasReady, now, now, queued == 0 });
-						logger::info("[RemoteCell] Deferred detach queued for {} (door 0x{:08X}, ready={}, queued={})",
-							DescribeCell(cell), doorID, wasReady, queued);
+						if (Config::Get().verboseLog) {
+							logger::info("[RemoteCell] Deferred detach queued for {} (door 0x{:08X}, ready={}, queued={})",
+								DescribeCell(cell), doorID, wasReady, queued);
+						}
 					} else {
 						RE::NiPointer<RE::NiAVObject> keep(cell3D);
 						g_scene->DetachChild(cell3D);
 						DetachCell(cell, true);
-						logger::info("[RemoteCell] Released {} back to engine immediately (door 0x{:08X}, ready={})",
-							DescribeCell(cell), doorID, wasReady);
+						if (Config::Get().verboseLog) {
+							logger::info("[RemoteCell] Released {} back to engine immediately (door 0x{:08X}, ready={})",
+								DescribeCell(cell), doorID, wasReady);
+						}
 					}
-				} else {
+				} else if (Config::Get().verboseLog) {
 					logger::info("[RemoteCell] Dropped stale reference to {}", DescribeCell(cell));
 				}
 			}
@@ -5934,7 +5996,9 @@ namespace Portal::RemoteCellLite
 				if (cell3D && g_pendingDetachRoot && cell3D->parent == g_pendingDetachRoot.get()) {
 					g_pendingDetachRoot->DetachChild(cell3D);
 				}
-				logger::info("[RemoteCell] Dropping stale deferred detach entry for {}", DescribeCell(cell));
+				if (Config::Get().verboseLog) {
+					logger::info("[RemoteCell] Dropping stale deferred detach entry for {}", DescribeCell(cell));
+				}
 				g_pendingDetaches.erase(g_pendingDetaches.begin() + static_cast<std::ptrdiff_t>(i));
 				continue;
 			}
@@ -5981,7 +6045,7 @@ namespace Portal::RemoteCellLite
 				logger::info("[RemoteCell] Deferred detach completed for {} (door 0x{:08X}, ready={}, waited={:.0f} ms, queued={}, forced={}, timedOut={}) cleanupMs={:.3f} unlinkMs={:.3f} detachMs={:.3f}",
 					DescribeCell(item.cell), item.doorID, item.wasReady, totalAge * 1000.0f, queued, a_forceAll, timedOut,
 					Millis(beforeUnlink - beforeCleanup).count(), Millis(beforeDetach - beforeUnlink).count(), Millis(afterDetach - beforeDetach).count());
-			} else {
+			} else if (Config::Get().verboseLog) {
 				logger::info("[RemoteCell] Deferred detach completed for {} (door 0x{:08X}, ready={}, waited={:.0f} ms, queued={}, forced={}, timedOut={})",
 					DescribeCell(item.cell), item.doorID, item.wasReady, totalAge * 1000.0f, queued, a_forceAll, timedOut);
 			}
@@ -6015,8 +6079,10 @@ namespace Portal::RemoteCellLite
 				RE::NiPointer<RE::NiAVObject> keep(cell3D);
 				g_pendingDetachRoot->DetachChild(cell3D);
 				DetachCell(item.cell, true);
-				logger::info("[RemoteCell] Flushed deferred detach immediately for incoming cell {}",
-					DescribeCell(item.cell));
+				if (Config::Get().verboseLog) {
+					logger::info("[RemoteCell] Flushed deferred detach immediately for incoming cell {}",
+						DescribeCell(item.cell));
+				}
 			} else if (cell3D && g_pendingDetachRoot && cell3D->parent == g_pendingDetachRoot.get()) {
 				g_pendingDetachRoot->DetachChild(cell3D);
 			}
@@ -6251,9 +6317,11 @@ namespace Portal::RemoteCellLite
 			}
 		}
 
-		logger::info("[RemoteCell] Exterior arrival reconciled: gridAdopted={}/{}, orphanDetached={}, lightsRestored={}/{} (keptInWorld={}, cancelRem={}, notUnder={}, nullNi={}), persistentReHung={}",
-			adoptedCells, handed.size(), orphanDetached, lightsRestored, lightsTotal,
-			lightsKeptInWorld, lightsCancelRem, lightsNotUnder, lightsNullNi, reHungPersistent);
+		if (Config::Get().verboseLog) {
+			logger::info("[RemoteCell] Exterior arrival reconciled: gridAdopted={}/{}, orphanDetached={}, lightsRestored={}/{} (keptInWorld={}, cancelRem={}, notUnder={}, nullNi={}), persistentReHung={}",
+				adoptedCells, handed.size(), orphanDetached, lightsRestored, lightsTotal,
+				lightsKeptInWorld, lightsCancelRem, lightsNotUnder, lightsNullNi, reHungPersistent);
+		}
 		TraceStaticOwnership("handed");
 		TraceScenery(g_staticTrace.scenery, "handed");
 	}
@@ -6588,45 +6656,15 @@ namespace Portal::RemoteCellLite
 			LogCoverage("merged", a_sourceDoor ? a_sourceDoor->GetFormID() : g_heldDoor, g_heldCell->GetFormID(), &g_heldCells);
 
 			{
-				std::uint32_t landQuads = 0;
-				std::uint32_t culledLand = 0;
-				std::uint32_t largeGeo = 0;
-				std::uint32_t invalidBound = 0;
-				std::uint32_t zeroFade = 0;
-				for (auto* c3d : cell3Ds) {
-					if (auto* rn = c3d ? c3d->AsNode() : nullptr) {
-						const auto& ch = rn->GetChildren();
-						if (ch.size() > 2 && ch[2]) {
-							WalkAV(ch[2].get(), [&](RE::NiAVObject* a_obj) {
-								if (a_obj->AsGeometry()) {
-									++landQuads;
-									if (a_obj->GetAppCulled()) {
-										++culledLand;
-									}
-								}
-							});
-						}
-					}
-				}
-				WalkAV(g_mergeGroupRoot.get(), [&](RE::NiAVObject* a_obj) {
-					if (auto* fade = a_obj->AsFadeNode()) {
-						if (!fade->GetAppCulled() && fade->GetRuntimeData().currentFade <= 0.0f) {
-							++zeroFade;
-						}
-					}
-					if (auto* geo = a_obj->AsGeometry()) {
-						const float r = geo->worldBound.radius;
-						if (!std::isfinite(r) || r <= 0.0f) {
-							++invalidBound;
-						} else if (r > 300.0f) {
-							++largeGeo;
-						}
-					}
-				});
 				const RE::NiPoint3 refPos = a_sourceDoor ? a_sourceDoor->GetPosition() : g_mergeGroupRoot->world.translate;
-				LODSubtreeStats    landStats = InspectLODSubtree(g_mergedLandLOD.get(), refPos);
-				LODSubtreeStats    refStats = InspectLODSubtree(g_mergedDistantRefLOD.get(), refPos);
+				LODSubtreeStats    landStats{};
+				LODSubtreeStats    refStats{};
 				std::uint32_t      uncullChunks = 0;
+				const bool         wantVerbose = Config::Get().verboseLog;
+				if (g_mergedLODActive || wantVerbose) {
+					landStats = InspectLODSubtree(g_mergedLandLOD.get(), refPos);
+					refStats = InspectLODSubtree(g_mergedDistantRefLOD.get(), refPos);
+				}
 				if (g_mergedLODActive && ((landStats.totalGeos > 0 && landStats.visibleGeos == 0) ||
 				                          (refStats.totalGeos > 0 && refStats.visibleGeos == 0))) {
 					const RE::NiTransform toSourceInv = a_toSource.Invert();
@@ -6636,50 +6674,90 @@ namespace Portal::RemoteCellLite
 					const float           maxY = static_cast<float>(g_heldGridY + 2) * 4096.0f;
 					if (landStats.totalGeos > 0 && landStats.visibleGeos == 0) {
 						uncullChunks += UncullOuterLODChunks(g_mergedLandLOD.get(), toSourceInv, minX, maxX, minY, maxY);
-						landStats = InspectLODSubtree(g_mergedLandLOD.get(), refPos);
+						if (wantVerbose) {
+							landStats = InspectLODSubtree(g_mergedLandLOD.get(), refPos);
+						}
 					}
 					if (refStats.totalGeos > 0 && refStats.visibleGeos == 0) {
 						uncullChunks += UncullOuterLODChunks(g_mergedDistantRefLOD.get(), toSourceInv, minX, maxX, minY, maxY);
-						refStats = InspectLODSubtree(g_mergedDistantRefLOD.get(), refPos);
+						if (wantVerbose) {
+							refStats = InspectLODSubtree(g_mergedDistantRefLOD.get(), refPos);
+						}
 					}
 				}
-				const float lodMinDist = std::min(landStats.minDist, refStats.minDist);
-				const float lodMaxDist = std::max(landStats.maxDist, refStats.maxDist);
-				float       fogClipVal = -1.0f;
-				float       camFarVal = -1.0f;
-				if (!REL::Module::IsVR()) {
-					static REL::Relocation<const float*> s_fogClipSq{ REL::RelocationID(527669, 414583) };
-					if (s_fogClipSq.get() && *s_fogClipSq >= 0.0f) {
-						fogClipVal = std::sqrt(*s_fogClipSq);
+				if (wantVerbose) {
+					std::uint32_t landQuads = 0;
+					std::uint32_t culledLand = 0;
+					std::uint32_t largeGeo = 0;
+					std::uint32_t invalidBound = 0;
+					std::uint32_t zeroFade = 0;
+					for (auto* c3d : cell3Ds) {
+						if (auto* rn = c3d ? c3d->AsNode() : nullptr) {
+							const auto& ch = rn->GetChildren();
+							if (ch.size() > 2 && ch[2]) {
+								WalkAV(ch[2].get(), [&](RE::NiAVObject* a_obj) {
+									if (a_obj->AsGeometry()) {
+										++landQuads;
+										if (a_obj->GetAppCulled()) {
+											++culledLand;
+										}
+									}
+								});
+							}
+						}
 					}
+					WalkAV(g_mergeGroupRoot.get(), [&](RE::NiAVObject* a_obj) {
+						if (auto* fade = a_obj->AsFadeNode()) {
+							if (!fade->GetAppCulled() && fade->GetRuntimeData().currentFade <= 0.0f) {
+								++zeroFade;
+							}
+						}
+						if (auto* geo = a_obj->AsGeometry()) {
+							const float r = geo->worldBound.radius;
+							if (!std::isfinite(r) || r <= 0.0f) {
+								++invalidBound;
+							} else if (r > 300.0f) {
+								++largeGeo;
+							}
+						}
+					});
+					const float lodMinDist = std::min(landStats.minDist, refStats.minDist);
+					const float lodMaxDist = std::max(landStats.maxDist, refStats.maxDist);
+					float       fogClipVal = -1.0f;
+					float       camFarVal = -1.0f;
+					if (!REL::Module::IsVR()) {
+						static REL::Relocation<const float*> s_fogClipSq{ REL::RelocationID(527669, 414583) };
+						if (s_fogClipSq.get() && *s_fogClipSq >= 0.0f) {
+							fogClipVal = std::sqrt(*s_fogClipSq);
+						}
+					}
+					if (auto* cam = RE::Main::WorldRootCamera()) {
+						camFarVal = cam->GetRuntimeData2().viewFrustum.fFar;
+					}
+					RE::FormID weatherID = 0;
+					if (auto* sky = RE::Sky::GetSingleton(); sky && sky->currentWeather) {
+						weatherID = sky->currentWeather->GetFormID();
+					}
+					logger::info("[RemoteCell] MergeToWorld EXTERIOR diag {}: landGeos={}(culled={}) lod(active={},land={}(culledCh={},vis={}/{}),ref={}(culledCh={},vis={}/{}),uncullCh={},dist=[{:.0f}..{:.0f}],treeCulled={}) fogClip={:.0f} camFar={:.0f} sky(mode={},flags=0x{:X},rootCulled={},atmoCulled={},cloudsCulled={},rot={},weather=0x{:08X}) movedMB={} fixedBounds={} stilled={} psysReset={} persistent={} probe(largeGeo={},invalidBound={},zeroFade={})",
+						DescribeCell(g_heldCell), landQuads, culledLand,
+						g_mergedLODActive,
+						lodLandChildren, landStats.culledDirectChildren, landStats.visibleGeos, landStats.totalGeos,
+						lodRefChildren, refStats.culledDirectChildren, refStats.visibleGeos, refStats.totalGeos,
+						uncullChunks, std::isfinite(lodMinDist) ? lodMinDist : -1.0f, lodMaxDist, lodTreeCulled,
+						fogClipVal, camFarVal,
+						skyModeVal, skyFlagsVal, skyRootCulled, skyAtmoCulled, skyCloudsCulled, g_skyRootOverridden, weatherID,
+						g_savedAABBs.size() + g_savedOBBs.size(), g_savedFixed.size(),
+						g_stilledCollisions.size(), psysReset, g_borrowedPersistent.size(),
+						largeGeo, invalidBound, zeroFade);
+					logger::info("[RemoteCell] MergeToWorld EXTERIOR {} ({} cells) under '{}' [{}] chain='{}' (lights={}/{}, animNodes={}, skyDome={}) mergedWorld=({:.1f},{:.1f},{:.1f})",
+						DescribeCell(g_heldCell), cell3Ds.size(),
+						(hostParent->name.c_str() && *hostParent->name.c_str()) ? hostParent->name.c_str() : "unnamed",
+						hostParent->AsMultiBoundNode() ? "BSMultiBoundNode" : "NiNode",
+						DescribeParentChain(hostParent),
+						given, g_mergedLights.size(), g_mergedAnimated.size(), skyOpened,
+						g_mergeGroupRoot->world.translate.x, g_mergeGroupRoot->world.translate.y, g_mergeGroupRoot->world.translate.z);
 				}
-				if (auto* cam = RE::Main::WorldRootCamera()) {
-					camFarVal = cam->GetRuntimeData2().viewFrustum.fFar;
-				}
-				RE::FormID weatherID = 0;
-				if (auto* sky = RE::Sky::GetSingleton(); sky && sky->currentWeather) {
-					weatherID = sky->currentWeather->GetFormID();
-				}
-				logger::info("[RemoteCell] MergeToWorld EXTERIOR diag {}: landGeos={}(culled={}) lod(active={},land={}(culledCh={},vis={}/{}),ref={}(culledCh={},vis={}/{}),uncullCh={},dist=[{:.0f}..{:.0f}],treeCulled={}) fogClip={:.0f} camFar={:.0f} sky(mode={},flags=0x{:X},rootCulled={},atmoCulled={},cloudsCulled={},rot={},weather=0x{:08X}) movedMB={} fixedBounds={} stilled={} psysReset={} persistent={} probe(largeGeo={},invalidBound={},zeroFade={})",
-					DescribeCell(g_heldCell), landQuads, culledLand,
-					g_mergedLODActive,
-					lodLandChildren, landStats.culledDirectChildren, landStats.visibleGeos, landStats.totalGeos,
-					lodRefChildren, refStats.culledDirectChildren, refStats.visibleGeos, refStats.totalGeos,
-					uncullChunks, std::isfinite(lodMinDist) ? lodMinDist : -1.0f, lodMaxDist, lodTreeCulled,
-					fogClipVal, camFarVal,
-					skyModeVal, skyFlagsVal, skyRootCulled, skyAtmoCulled, skyCloudsCulled, g_skyRootOverridden, weatherID,
-					g_savedAABBs.size() + g_savedOBBs.size(), g_savedFixed.size(),
-					g_stilledCollisions.size(), psysReset, g_borrowedPersistent.size(),
-					largeGeo, invalidBound, zeroFade);
 			}
-
-			logger::info("[RemoteCell] MergeToWorld EXTERIOR {} ({} cells) under '{}' [{}] chain='{}' (lights={}/{}, animNodes={}, skyDome={}) mergedWorld=({:.1f},{:.1f},{:.1f})",
-				DescribeCell(g_heldCell), cell3Ds.size(),
-				(hostParent->name.c_str() && *hostParent->name.c_str()) ? hostParent->name.c_str() : "unnamed",
-				hostParent->AsMultiBoundNode() ? "BSMultiBoundNode" : "NiNode",
-				DescribeParentChain(hostParent),
-				given, g_mergedLights.size(), g_mergedAnimated.size(), skyOpened,
-				g_mergeGroupRoot->world.translate.x, g_mergeGroupRoot->world.translate.y, g_mergeGroupRoot->world.translate.z);
 			return true;
 		}
 
@@ -6752,7 +6830,7 @@ namespace Portal::RemoteCellLite
 		MotionProbe::OpenPreview(false, a_sourceDoor ? a_sourceDoor->GetFormID() : g_heldDoor, g_heldCell->GetFormID());
 		BeginInteriorCull(a_hostCell, cell3D, underObjRoot, cellIdxInHost);
 		OpenActorWindow(g_heldCell);
-		{
+		if (Config::Get().verboseLog) {
 			std::uint32_t largeGeo = 0;
 			std::uint32_t inMergedRoot = 0;
 			std::uint32_t invalidBound = 0;
@@ -6863,16 +6941,16 @@ namespace Portal::RemoteCellLite
 				inMergedRoot, largeGeo, invalidBound, zeroFade,
 				g_alwaysRenderHolder ? IsDescendantOf(g_alwaysRenderHolder.get(), cell3D) : false,
 				g_stilledCollisions.size(), psysReset, farGeo, farBone);
+			logger::info("[RemoteCell] MergeToWorld {} under '{}' [{}] (rooms={}, lights={}/{}, animNodes={}) "
+						 "parentWorld=({:.1f},{:.1f},{:.1f}) scale={:.2f} mergedWorld=({:.1f},{:.1f},{:.1f})",
+				DescribeCell(g_heldCell),
+				(hostParent->name.c_str() && *hostParent->name.c_str()) ? hostParent->name.c_str() : "unnamed",
+				// NB: hostParent is already a NiNode*, so the only thing worth reporting is whether it is the room node.
+				hostParent->AsMultiBoundNode() ? "BSMultiBoundNode" : "NiNode",
+				g_mergedRooms.size(), given, g_mergedLights.size(), g_mergedAnimated.size(),
+				parentWorld.translate.x, parentWorld.translate.y, parentWorld.translate.z, parentWorld.scale,
+				cell3D->world.translate.x, cell3D->world.translate.y, cell3D->world.translate.z);
 		}
-		logger::info("[RemoteCell] MergeToWorld {} under '{}' [{}] (rooms={}, lights={}/{}, animNodes={}) "
-					 "parentWorld=({:.1f},{:.1f},{:.1f}) scale={:.2f} mergedWorld=({:.1f},{:.1f},{:.1f})",
-			DescribeCell(g_heldCell),
-			(hostParent->name.c_str() && *hostParent->name.c_str()) ? hostParent->name.c_str() : "unnamed",
-			// NB: hostParent is already a NiNode*, so the only thing worth reporting is whether it is the room node.
-			hostParent->AsMultiBoundNode() ? "BSMultiBoundNode" : "NiNode",
-			g_mergedRooms.size(), given, g_mergedLights.size(), g_mergedAnimated.size(),
-			parentWorld.translate.x, parentWorld.translate.y, parentWorld.translate.z, parentWorld.scale,
-			cell3D->world.translate.x, cell3D->world.translate.y, cell3D->world.translate.z);
 		return true;
 	}
 
@@ -6968,8 +7046,10 @@ namespace Portal::RemoteCellLite
 				}
 			}
 			g_mergeParent.reset();
-			logger::info("[RemoteCell] UnmergeFromWorld restored EXTERIOR {} (cullHits: process1={} lodShadowSkips={} rooms={} portalShared={})",
-				DescribeCell(g_heldCell), p1Hits, lodSkipHits, rmHits, psHits);
+			if (Config::Get().verboseLog) {
+				logger::info("[RemoteCell] UnmergeFromWorld restored EXTERIOR {} (cullHits: process1={} lodShadowSkips={} rooms={} portalShared={})",
+					DescribeCell(g_heldCell), p1Hits, lodSkipHits, rmHits, psHits);
+			}
 			return;
 		}
 
@@ -7026,8 +7106,10 @@ namespace Portal::RemoteCellLite
 			RestoreMergedCollisions();
 		}
 		g_mergeParent.reset();
-		logger::info("[RemoteCell] UnmergeFromWorld restored {} (cullHits: process1={} rooms={} portalShared={})",
-			DescribeCell(g_heldCell), p1Hits, rmHits, psHits);
+		if (Config::Get().verboseLog) {
+			logger::info("[RemoteCell] UnmergeFromWorld restored {} (cullHits: process1={} rooms={} portalShared={})",
+				DescribeCell(g_heldCell), p1Hits, rmHits, psHits);
+		}
 	}
 
 	bool IsMerged() noexcept

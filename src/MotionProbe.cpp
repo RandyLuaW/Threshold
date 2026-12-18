@@ -375,10 +375,12 @@ namespace Portal::MotionProbe
 	{
 		enabled.store(active, std::memory_order_release);
 		RequestReset();
-		try {
-			spdlog::info("[GPU-MV] enabled={} verbose={} target=kMOTION_VECTOR ring={} maxLagViews={} maxSampleViews={} entry=RenderWorld postMs=6000 previewMs=20000 readback=stagingMap",
-				active, verbose, kRingSize, kMaxLag, kMaxSamples);
-		} catch (...) {}
+		if (active || verbose) {
+			try {
+				spdlog::info("[GPU-MV] enabled={} verbose={} target=kMOTION_VECTOR ring={} maxLagViews={} maxSampleViews={} entry=RenderWorld postMs=6000 previewMs=20000 readback=stagingMap",
+					active, verbose, kRingSize, kMaxLag, kMaxSamples);
+			} catch (...) {}
+		}
 	}
 
 	void SetWorldMotionDue(bool due) noexcept { worldMotionDue = due; }
