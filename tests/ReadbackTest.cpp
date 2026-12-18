@@ -8,6 +8,7 @@
 #include "GateFallback.h"
 #include "GatePreview.h"
 #include "InteriorActors.h"
+#include "PreviewPhysics.h"
 #include "GateVisibility.h"
 #include "ColdStatics.h"
 #include "SceneryTrace.h"
@@ -822,6 +823,36 @@ void TestActorFrames()
 		std::printf("ActorWindows PASS: no PlayerView, same shape, stale epoch, post, delayed view, raw masks\n");
 	}
 
+	void TestPreviewSafety()
+	{
+		using namespace Portal::PreviewPhysics;
+		for (const auto space : { Space{ true, false }, Space{ true, true }, Space{ false, false } })
+			CHECK(!space.CanPromote() && !space.CanStep(false) && !space.CanStep(true));
+		const Space room{ false, true };
+		CHECK(room.CanPromote() && room.CanStep(false) && !room.CanStep(true));
+		using Inn = WhiterunTest;
+		for (bool host : { false, true })
+			for (bool shop : { false, true })
+				for (bool doctor : { false, true }) {
+					const Inn policy{ host, shop, doctor };
+					CHECK(policy.HostExit(0x1605E, false) == host && !policy.HostExit(0x1605E, true));
+					CHECK(!policy.HostExit(0x165B6, false) && !policy.HostExit(0, false));
+					CHECK(policy.SkipShop(false, 0x165B6) == (doctor && shop));
+					CHECK(!policy.SkipShop(true, 0x165B6) && !policy.SkipShop(false, 0x1605E));
+				}
+		CHECK(Inn::KeepManager(true, 0x1A6F4, 0x16072, 0x252C7, 2, 2, 1, 1));
+		CHECK(!Inn::KeepManager(false, Inn::front, 0x16072, 0x252C7, 2, 2, 1, 1));
+		CHECK(!Inn::KeepManager(true, 0x2CC62, 0x16072, 0x252C7, 2, 2, 1, 1));
+		CHECK(!Inn::KeepManager(true, 0x16072, Inn::front, 0x252C7, 2, 2, 1, 1));
+		CHECK(!Inn::KeepManager(true, Inn::front, 0x16071, 0x252C7, 2, 2, 1, 1));
+		CHECK(!Inn::KeepManager(true, Inn::front, 0x16072, 0x252C6, 2, 2, 1, 1));
+		CHECK(!Inn::KeepManager(true, Inn::front, 0x16072, 0x252C7, 1, 2, 1, 1));
+		CHECK(!Inn::KeepManager(true, Inn::front, 0x16072, 0x252C7, 2, 3, 1, 1));
+		CHECK(!Inn::KeepManager(true, Inn::front, 0x16072, 0x252C7, 2, 2, 2, 0));
+		CHECK(!Inn::KeepManager(true, Inn::front, 0x16072, 0x252C7, 2, 2, 1, 0));
+		std::puts("PASS exterior isolation, Whiterun routing and door controller guards");
+	}
+
 	void TestPreviewCull()
 	{
 		using namespace Portal::InteriorActors;
@@ -888,11 +919,46 @@ void TestActorFrames()
 		q.Visit(tick, 5);
 		CHECK(!q.Claim(tick, ready));
 		q.Close();
+		// R48 Bannered Mare. Reopen after the room grows past the diagnostic sample.
+		static_assert(maxActors == 32 && PreviewCull::capacity == 96);
+		const auto capacity = static_cast<unsigned>(ready.items.size());
+		for (unsigned people : { 27u, 32u, 33u, 34u, capacity }) {
+			q.Open(1, 2, 3);
+			q.Tick();
+			tick = q.Current();
+			for (unsigned i = 0; i < people; ++i) q.Check(tick, 100 + i, 100 + i, pass, true);
+			q.Check(tick, 100, 100, pass, true);
+			const auto claimed = q.Claim(tick, ready);
+			std::printf("PreviewCull models=%u capacity=%u claimed=%u\n", people, capacity, claimed ? ready.count : 0u);
+			CHECK(claimed && ready.count == people);
+			const auto& last = ready.items[people - 1];
+			CHECK(last.ref == 99 + people && q.Take(tick, last) && !q.Take(tick, last));
+			q.Tick();
+			CHECK(q.Current() && q.Current() != tick);
+			const auto result = q.Close();
+			CHECK(!result.overflow && !result.overlap && result.submitted7 == 1 && result.peakModels == people);
+		}
+		// Preserve the aperture guard and natural traversal beyond slot 32.
 		q.Open(1, 2, 3);
 		q.Tick();
 		tick = q.Current();
-		for (unsigned i = 0; i <= maxActors; ++i) q.Check(tick, 100 + i, 100 + i, pass, true);
-		CHECK(!q.Claim(tick, ready) && q.Close().overflow == 1);
+		for (unsigned i = 0; i < 32; ++i) q.Check(tick, 100 + i, 100 + i, pass, false);
+		const Raw occluded{ 5, true, false, 1 };
+		for (unsigned i = 132; i < 135; ++i) q.Check(tick, i, i, occluded, true, true);
+		q.Visit(tick, 134);
+		CHECK(q.Claim(tick, ready) && ready.count == 2);
+		CHECK(!q.Take(tick, ready.items[0], false) && q.Take(tick, ready.items[1], true));
+		const auto clipped = q.Close();
+		CHECK(clipped.peakModels == 35 && clipped.outside5 == 1 && clipped.submitted5 == 1 && !clipped.overlap);
+		q.Open(1, 2, 3);
+		q.Tick();
+		tick = q.Current();
+		for (unsigned i = 0; i <= capacity; ++i) q.Check(tick, 100 + i, 100 + i, pass, true);
+		CHECK(!q.Claim(tick, ready));
+		q.Tick();
+		CHECK(!q.Current());
+		const auto stopped = q.Close();
+		CHECK(stopped.overflow == 1 && stopped.peakModels == capacity && !stopped.anchors);
 		q.Open(1, 2, 3);
 		q.Tick();
 		tick = q.Current();
@@ -1602,6 +1668,7 @@ int main(int argc, char** argv)
 	TestInteriorActors();
 	TestActorFrames();
 	TestActorWindows();
+	TestPreviewSafety();
 	TestPreviewCull();
 	TestActorAperture();
 		TestGatePreview();

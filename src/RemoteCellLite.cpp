@@ -11,6 +11,7 @@
 #include "LoadingFlowApi.h"
 #include "GatePreview.h"
 #include "InteriorActors.h"
+#include "PreviewPhysics.h"
 #include "GateDistance.h"
 #include "DoorGeometry.h"
 #include "Hooks.h"
@@ -204,11 +205,6 @@ namespace Portal::RemoteCellLite
 		bool                                              g_savedTreeLODCulled = true;
 		std::vector<SavedCulledLODNode>                   g_unCulledLODNodes;
 
-		// M4c: Exterior Havok EndOfFrame stepping state (guarded by downward static raycast).
-		bool                                              g_exteriorGroundReady = false;
-		Clock::time_point                                 g_lastGroundProbeAt{};
-		RE::NiPoint3                                      g_heldLinkedDoorPos{};
-		bool                                              g_hasHeldLinkedDoorPos = false;
 		RE::NiPointer<RE::NiNode>                         g_alwaysRenderHolder;
 		RE::NiPointer<RE::NiAVObject>                     g_movedPortalShared;
 		RE::NiPointer<RE::NiNode>                         g_movedPortalSharedParent;
@@ -916,81 +912,6 @@ namespace Portal::RemoteCellLite
 			}
 		}
 
-		[[nodiscard]] bool CheckExteriorGroundReady(RE::bhkWorld* a_world)
-		{
-			if (g_exteriorGroundReady) {
-				return true;
-			}
-			if (!a_world) {
-				return false;
-			}
-			const auto now = Clock::now();
-			if (g_lastGroundProbeAt.time_since_epoch().count() != 0 &&
-			    (now - g_lastGroundProbeAt) < std::chrono::milliseconds(250)) {
-				return false;
-			}
-			g_lastGroundProbeAt = now;
-
-			std::vector<RE::NiPoint3> probes;
-			probes.reserve(4);
-			if (g_hasHeldLinkedDoorPos) {
-				probes.push_back(g_heldLinkedDoorPos);
-			}
-			for (const RE::FormID id : g_exteriorPersistentActors) {
-				if (probes.size() >= 4) {
-					break;
-				}
-				if (auto* actor = RE::TESForm::LookupByID<RE::Actor>(id); actor && !actor->IsDead() && actor->Get3D(false)) {
-					probes.push_back(actor->GetPosition());
-				}
-			}
-			for (auto* cell : g_heldCells) {
-				if (!cell || probes.size() >= 4) {
-					break;
-				}
-				cell->ForEachReference([&](RE::TESObjectREFR* a_ref) {
-					if (probes.size() >= 4) {
-						return RE::BSContainer::ForEachResult::kStop;
-					}
-					if (auto* actor = a_ref ? a_ref->As<RE::Actor>() : nullptr; actor && !actor->IsDead() && actor->Get3D(false)) {
-						probes.push_back(actor->GetPosition());
-					}
-					return RE::BSContainer::ForEachResult::kContinue;
-				});
-			}
-
-			const float scale = RE::bhkWorld::GetWorldScale();
-			if (!std::isfinite(scale) || scale <= 0.0f) {
-				return false;
-			}
-			for (const auto& p : probes) {
-				if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z)) {
-					continue;
-				}
-				RE::bhkPickData pick{};
-				const float     zFrom = p.z + 128.0f;
-				const float     zTo = p.z - 1024.0f;
-				pick.rayInput.from = RE::hkVector4(p.x * scale, p.y * scale, zFrom * scale, 0.0f);
-				pick.rayInput.to = RE::hkVector4(p.x * scale, p.y * scale, zTo * scale, 0.0f);
-				pick.ray = RE::hkVector4(0.0f, 0.0f, (zTo - zFrom) * scale, 0.0f);
-				pick.rayInput.filterInfo = static_cast<std::uint32_t>(RE::COL_LAYER::kCharController);
-				if (a_world->PickObject(pick) && pick.rayOutput.HasHit()) {
-					auto* hitRef = pick.rayOutput.rootCollidable
-					                   ? RE::TESHavokUtilities::FindCollidableRef(*pick.rayOutput.rootCollidable)
-					                   : nullptr;
-					if (hitRef && hitRef->As<RE::Actor>()) {
-						continue;
-					}
-					const float hitZ = zFrom + (zTo - zFrom) * pick.rayOutput.hitFraction;
-					g_exteriorGroundReady = true;
-					logger::info("[RemoteCell] Exterior Havok ground confirmed (hitZ={:.1f}, probe=({:.0f},{:.0f},{:.0f}), ref=0x{:08X}); EndOfFrame stepping enabled",
-						hitZ, p.x, p.y, p.z, hitRef ? hitRef->GetFormID() : 0u);
-					return true;
-				}
-			}
-			return false;
-		}
-
 		[[nodiscard]] bool IsHeldCell(const RE::TESObjectCELL* a_cell) noexcept
 		{
 			if (!a_cell) {
@@ -1508,7 +1429,7 @@ namespace Portal::RemoteCellLite
 		[[nodiscard]] int PromoteActorsToHigh(RE::TESObjectCELL* a_cell)
 		{
 			int promoted = 0;
-			if (!a_cell) {
+			if (!a_cell || !PreviewPhysics::Space{ g_heldIsExterior, a_cell->IsInteriorCell() }.CanPromote()) {
 				return 0;
 			}
 			a_cell->ForEachReference([&](RE::TESObjectREFR* a_ref) {
@@ -2105,8 +2026,9 @@ namespace Portal::RemoteCellLite
 			if (!run.Cell()) return;
 			const auto s = run.Close();
 			logger::info("[ActorDispatch] close door={:08X} ticks={} checks={} anchors={} natural={} submitted7={} "
-				"submitted2={} submitted5={} outside5={} overflow={} overlap={}", g_heldDoor, s.ticks, s.checks, s.anchors, s.natural,
-				s.submitted7, s.submitted2, s.submitted5, s.outside5, s.overflow, s.overlap);
+				"submitted2={} submitted5={} outside5={} overflow={} overlap={} peakModels={} capacity={}",
+				g_heldDoor, s.ticks, s.checks, s.anchors, s.natural, s.submitted7, s.submitted2, s.submitted5,
+				s.outside5, s.overflow, s.overlap, s.peakModels, InteriorActors::PreviewCull::capacity);
 		}
 
 		template <int Tag>
@@ -2143,7 +2065,7 @@ namespace Portal::RemoteCellLite
 				    !cfg.nativeClipMask || !cfg.enableLiveDoorway) return;
 				// Reacquire live siblings under the existing graph guard. The engine
 				// call below runs without a graph lock, using only local references.
-				std::array<RE::NiPointer<RE::NiAVObject>, maxActors> live{};
+				std::array<RE::NiPointer<RE::NiAVObject>, PreviewCull::capacity> live{};
 				RE::NiPointer<RE::NiNode> branch;
 				{
 					std::unique_lock guard(PortalGraphSyncMutex(), std::try_to_lock);
@@ -4936,9 +4858,6 @@ namespace Portal::RemoteCellLite
 						outDirY = dy;
 						hasOutDir = true;
 					}
-				} else if (!hasLinkedPos) {
-					linkedDoorPos = lpos;
-					hasLinkedPos = std::isfinite(linkedDoorPos.x) && std::isfinite(linkedDoorPos.y) && std::isfinite(linkedDoorPos.z);
 				}
 			}
 			if (!hasOutDir && std::isfinite(tp->teleportData->rotation.z)) {
@@ -5187,10 +5106,6 @@ namespace Portal::RemoteCellLite
 		g_heldColdDirY = wantColdDirY;
 		g_heldDoor = doorID;
 		g_heldLinkedDoorID = linkedDoorID;
-		g_heldLinkedDoorPos = linkedDoorPos;
-		g_hasHeldLinkedDoorPos = hasLinkedPos;
-		g_exteriorGroundReady = false;
-		g_lastGroundProbeAt = {};
 		g_ready = false;
 		g_actorsPromoted = false;
 		g_attachedAt = Clock::now();
@@ -5502,9 +5417,6 @@ namespace Portal::RemoteCellLite
 			g_lodOrigRoot.reset();
 			RestoreExteriorSkyMode();
 			ClearExteriorStreamingState();
-			g_exteriorGroundReady = false;
-			g_hasHeldLinkedDoorPos = false;
-			g_lastGroundProbeAt = {};
 			EndInteriorCull();
 			g_mergedCell3DAtomic.store(nullptr, std::memory_order_release);
 			g_mergedCell3D = nullptr;
@@ -5598,21 +5510,13 @@ namespace Portal::RemoteCellLite
 		g_lastQueued = totalPending;
 
 		const auto& cfg = Config::Get();
-		if (!g_actorsPromoted && (queueEmpty || g_stuckSec >= cfg.stuckTimeoutSec)) {
+		if (!g_heldIsExterior && !g_actorsPromoted && (queueEmpty || g_stuckSec >= cfg.stuckTimeoutSec)) {
 			g_actorsPromoted = true;
 			int promoted = 0;
 			for (auto* cell : g_heldCells) {
 				promoted += PromoteActorsToHigh(cell);
 			}
-			if (g_heldIsExterior) {
-				for (const RE::FormID id : g_exteriorPersistentActors) {
-					if (auto* actor = RE::TESForm::LookupByID<RE::Actor>(id); actor && !actor->IsDead()) {
-						actor->MoveToHigh();
-						++promoted;
-					}
-				}
-			}
-			if (!g_heldIsExterior && cfg.traceInteriorActors)
+			if (cfg.traceInteriorActors)
 				logger::info("[ActorPreview] promote door={:08X} cell={:08X} requested={} pending={}", g_heldDoor, g_heldCell->GetFormID(), promoted, totalPending);
 			if (promoted > 0) {
 				// Let Update re-check queued counts if promoting queued actor 3D loads.
@@ -5666,10 +5570,8 @@ namespace Portal::RemoteCellLite
 		if (!g_heldCell || !g_ready || g_attachingRemote || g_detachingRemote || g_handedRoom) {
 			return;
 		}
-		if (!g_heldIsExterior && g_merged) {
-			return;
-		}
-		if (HoldingCityGate() || (g_heldIsExterior && !Config::Get().stepExteriorHavok)) {
+		const PreviewPhysics::Space space{ g_heldIsExterior, g_heldCell->IsInteriorCell() };
+		if (HoldingCityGate() || !space.CanStep(g_merged)) {
 			return;
 		}
 		if (g_heldCell->cellState.get() != RE::TESObjectCELL::CellState::kAttached) {
@@ -5691,21 +5593,6 @@ namespace Portal::RemoteCellLite
 		using StepFn = void (*)(RE::bhkWorld*, bool);
 		auto* vtbl = *reinterpret_cast<StepFn**>(world);
 		if (!vtbl || !vtbl[0x32]) {
-			return;
-		}
-		if (g_heldIsExterior) {
-			// Wait until static street/terrain collision is loaded in the exterior bhkWorld so NPCs land on
-			// solid ground instead of falling through empty space, and symmetrically restore toggleCollision
-			// (which TES::SwitchToInterior cleared to 0) immediately after stepping.
-			if (!CheckExteriorGroundReady(world)) {
-				return;
-			}
-			const auto toggleOffset = Hooks::Offset<std::uintptr_t>(0xC5F9, 0xC5F9, 0xC5F9, 0xC701);
-			auto*      togglePtr = reinterpret_cast<std::uint8_t*>(world) + toggleOffset;
-			const auto savedToggle = *togglePtr;
-			*togglePtr = 1u;
-			vtbl[0x32](world, false);
-			*togglePtr = savedToggle;
 			return;
 		}
 		if (!world->toggleCollision) {
@@ -5779,9 +5666,6 @@ namespace Portal::RemoteCellLite
 		RestoreMergedExteriorLOD();
 		g_lodOrigRoot.reset();
 		RestoreExteriorSkyMode();
-		g_exteriorGroundReady = false;
-		g_hasHeldLinkedDoorPos = false;
-		g_lastGroundProbeAt = {};
 
 		auto* tes = RE::TES::GetSingleton();
 		auto* player = RE::PlayerCharacter::GetSingleton();

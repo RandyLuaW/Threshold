@@ -99,7 +99,7 @@ namespace
 }
 
 SKSEPluginInfo(
-	.Version = REL::Version{ 0, 0, 4, 0 },
+	.Version = REL::Version{ 1, 0, 0, 0 },
 	.Name = "Threshold"sv,
 	.Author = "RandyLua"sv,
 	.SupportEmail = ""sv,

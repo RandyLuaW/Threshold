@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
 
 project(Threshold
-    VERSION 0.0.4
+    VERSION 1.0.0
     LANGUAGES CXX ASM_MASM
 )
 
@@ -67,6 +67,7 @@ add_library(${PROJECT_NAME} SHARED
     src/GateFallback.h
     src/GatePreview.h
     src/InteriorActors.h
+    src/PreviewPhysics.h
     src/GateVisibility.h
     src/GateDistance.h
     src/GateDistance.cpp
@@ -80,7 +81,7 @@ target_include_directories(${PROJECT_NAME} PRIVATE
 )
 
 target_compile_definitions(${PROJECT_NAME} PRIVATE
-    THRESHOLD_VERSION_STR="0.0.4"
+    THRESHOLD_VERSION_STR="1.0.0"
     WIN32_LEAN_AND_MEAN
     NOMINMAX
 )

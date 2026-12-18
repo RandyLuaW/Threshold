@@ -1,6 +1,7 @@
 #include "DoorGeometry.h"
 
 #include "Config.h"
+#include "PreviewPhysics.h"
 #include "RemoteCellLite.h"
 
 #include <SKSE/SKSE.h>
@@ -792,14 +793,13 @@ namespace Portal::DoorGeometry
 			logger::info("[DoorGeo] Linked door 0x{:08X} restored ({})", doorID, a_reason ? a_reason : "unknown");
 		}
 
-		// F4: while the doorway is held open by us, the engine must not drive the door's own
-		// NiControllerManager / NiMultiTargetTransformController. Both were verified by disassembly to
+		// F4: the normal path freezes both the manager and leaf writer. Both were verified to
 		// early-out on their own NiTimeController::flags kActive bit (0x10, bit 3):
 		//   NiControllerManager::Update           0x140CC03C0 -> movzx eax,[rcx+10h]; shr al,3; test al,1; je ret
 		//   NiMultiTargetTransformController::Update 0x140CCD660 -> same prologue, then writes target->local
 		// Flags are recorded verbatim and restored by RestorePristine() so BSModelDB-shared NIF templates and
 		// later instances of the same door model are never polluted.
-		void FreezeDoorControllers(RE::NiAVObject* a_root)
+		void FreezeDoorControllers(RE::NiAVObject* a_root, RE::FormID base)
 		{
 			if (!a_root) {
 				return;
@@ -808,6 +808,8 @@ namespace Portal::DoorGeometry
 			std::uint32_t                             managers = 0;
 			std::uint32_t                             transforms = 0;
 			std::uint32_t                             others = 0;
+			unsigned writers = 0;
+			RE::NiTimeController* manager = nullptr;
 			WalkSubtree(a_root, [&](RE::NiAVObject* a_obj) {
 				for (auto* ctrl = a_obj->GetControllers(); ctrl; ctrl = ctrl->next.get()) {
 					if (!seen.insert(ctrl).second) {
@@ -819,16 +821,33 @@ namespace Portal::DoorGeometry
 					g_door.frozenControllers.push_back(saved);
 					if (ctrl->AsNiControllerManager() != nullptr) {
 						++managers;
+						manager = ctrl;
 					} else if (ctrl->IsTransformController()) {
 						++transforms;
 					} else {
 						++others;
 					}
-					ctrl->flags.reset(RE::NiTimeController::Flag::kActive);
+					if (netimmerse_cast<RE::NiMultiTargetTransformController*>(ctrl)) ++writers;
 				}
 			});
+			const bool keep = PreviewPhysics::WhiterunTest::KeepManager(Config::Get().keepInnDoorManager,
+				g_door.sourceDoorID, g_door.linkedDoorID, base, g_door.tracks.size(),
+				g_door.frozenControllers.size(), managers, writers);
+			// An NPC may start a native sequence during the preview. The manager
+			// must stay out of both the per-frame freeze and the final restore.
+			// The leaf writer still stays frozen to protect the open pose.
+			if (keep) {
+				std::erase_if(g_door.frozenControllers, [manager](const ControllerSaved& c) {
+					return c.ctrl.get() == manager;
+				});
+			}
+			for (auto& c : g_door.frozenControllers) c.ctrl->flags.reset(RE::NiTimeController::Flag::kActive);
+			if (g_door.sourceDoorID == PreviewPhysics::WhiterunTest::front) {
+				logger::info("[InnSequence] begin door={:08X} peer={:08X} base={:08X} keep={} managers={} writers={} frozen={}",
+					g_door.sourceDoorID, g_door.linkedDoorID, base, keep, managers, writers, g_door.frozenControllers.size());
+			}
 			logger::info("[DoorGeo] Froze {} controller(s) on door 0x{:08X} (managers={} transform={} other={})",
-				g_door.frozenControllers.size(), g_door.sourceDoorID, managers, transforms, others);
+				g_door.frozenControllers.size(), g_door.sourceDoorID, managers - unsigned(keep), transforms, others);
 		}
 
 		void ReassertFrozenControllers()
@@ -1399,7 +1418,8 @@ namespace Portal::DoorGeometry
 
 		// Must precede the first ApplyLeafFraction(): NiAVObject::Update() runs UpdateControllers(),
 		// which would immediately write the engine's closed pose back over our leaf transforms.
-		FreezeDoorControllers(root);
+		auto* sourceBase = a_sourceDoor->GetBaseObject();
+		FreezeDoorControllers(root, sourceBase ? sourceBase->GetFormID() : 0);
 
 		PlayDoorSound(a_sourceDoor, true);
 		ApplyLeafFraction(0.0f);

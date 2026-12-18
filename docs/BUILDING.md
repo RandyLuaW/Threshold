@@ -63,5 +63,5 @@ build\Release\ThresholdRenderTest.exe "<optional-shader-cache-dir>" src\NativeRe
 ```
 
 - `MotionReadbackTest` validates the D3D11 motion-vector staging readback, sampling window state machine, weather policy, and routing logic across WARP and hardware devices.
-- `PortalMenuTest` validates INI parsing, atomic save/backup (`Threshold.ini.bak`), conflict detection, draft clamping, and language-file loading. (Creates its scratch folder under `dev/LoadingFlowPortal/build` relative to the current working directory.)
+- `PortalMenuTest` validates INI parsing, atomic save/backup (`Threshold.ini.bak`), conflict detection, draft clamping, and language-file loading. (Creates its temporary scratch folder next to the test executable.)
 - `ThresholdRenderTest` validates the `DoorClip` geometry shader clipping pipeline, `SkyPass` state restoration, `LightBudget` spreading, `CellRetention.asm` x64 ABI forwarding, and `FeatureData` Open Shaders `2.27` layout invariants.

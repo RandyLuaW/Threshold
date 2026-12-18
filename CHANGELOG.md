@@ -2,6 +2,23 @@
 
 All notable changes to **Threshold** are documented in this file.
 
+## [1.0.0] — 2026-12-18
+
+Stable baseline release (`R56` baseline merged with all multi-runtime AE `1.6.x` / `1.7.x` adaptations and `0.0.4` hotfixes) inside a single multi-runtime FOMOD installer.
+
+- **Exterior preview physics isolation (`PreviewPhysics.h`, `RemoteCellLite.cpp`, `Config.{h,cpp}`):**
+  - Removed speculative exterior Havok stepping and exterior actor promotion during previews (`bStepExteriorHavok=0`; legacy `=1` values are logged and ignored). End-of-frame Havok stepping now runs strictly for ready, unmerged interiors with their own enabled Havok world, preventing exterior NPC sinking and grounding regressions.
+- **Bannered Mare safe host exit & front-door reopen stability (`PreviewPhysics.h`, `DoorGeometry.cpp`, `Scanner.cpp`):**
+  - Added `bBanneredMareHostExit=1` so exits from the Bannered Mare (`0001605E`) to Whiterun street route through LoadingFlow for reliable street grounding.
+  - Added `bKeepInnDoorManager=1` to preserve the native `NiControllerManager` on the matching Bannered Mare front door (`0001A6F4 -> 00016072`, base `000252C7`) while keeping its leaf transform writer frozen, fixing repeated door reopen glitches after NPC crossings.
+- **96-slot interior NPC doorway re-check (`InteriorActors.h`, `RemoteCellLite.cpp`):**
+  - Expanded `PreviewCull` working capacity from `32` to `96` distinct models (decoupled from the 32-row diagnostic sample) and logged `peakModels` / `capacity`, fixing interior NPCs disappearing on 2nd and 3rd doorway reopens in busy interiors.
+- **AssetDoctor compatibility guard (`PreviewPhysics.h`, `Scanner.cpp`):**
+  - Added `bSkipArcadiaWithAssetDoctor=1` so when `AssetDoctor.dll` is loaded, exterior entry into Arcadia's Cauldron (`000165B6`) yields cleanly to LoadingFlow.
+- **Preserved multi-runtime AE `1.6.x` / `1.7.x` support & `0.0.4` crash fixes:**
+  - Retains all `0.0.4` fixes (`MainDepthStencilData()` `+0x2008` shift on AE `1.6.1130+`, direct `interiorCell`/`gridCells` door scanning avoiding `TES::ForEachReferenceInRange`, `HookDeviceCreateVertexShader` re-hook guard, early `SKSE::AllocTrampoline(2048)` in `SKSEPluginLoad`, and `VirtualQuery` hook-chain guards) across both `SE 1.5.97 + AE 1.6.x` and `AE 1.7.x` DLLs.
+- **Verification note:** Core gameplay and individual SE `1.5.97` regressions (R32 lighting/weather/clipping, Bannered Mare host exit, front-door reopen manager preservation, and 96-slot interior NPC re-check) were verified in game on Skyrim SE `1.5.97`; offline test suites (`MotionReadbackTest`, `PortalMenuTest`, `ThresholdRenderTest`) pass on `1.0.0`. Full combined `1.0.0` regression and AE `1.6.x` / `1.7.x` builds remain unverified in game.
+
 ## [0.0.4] — 2026-12-17
 
 AE 1.6.1130+ (1.6.1170 / 1.7.x) and shader-mod compatibility hotfix (SE 1.5.97 verified baseline; AE 1.6.x and AE 1.7.x experimental / NOT verified in game).

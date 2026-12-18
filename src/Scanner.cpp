@@ -9,12 +9,14 @@
 #include "NativeRenderLite.h"
 #include "MotionProbe.h"
 #include "PortalMenu.h"
+#include "PreviewPhysics.h"
 #include "RemoteCellLite.h"
 #include "SeamlessTravel.h"
 #include "WeatherPreview.h"
 
 #include <RE/Skyrim.h>
 #include <SKSE/SKSE.h>
+#include <Windows.h>
 
 #include <chrono>
 #include <cmath>
@@ -246,6 +248,13 @@ namespace Portal::Scanner
 			       CityGate::Resolve(player, door, world, x, y, key);
 		}
 
+		[[nodiscard]] PreviewPhysics::WhiterunTest LocalTest(const Config::Settings& cfg)
+		{
+			// First call after DataLoaded. SKSE plugins stay loaded throughout the process.
+			static const bool doctor = ::GetModuleHandleW(L"AssetDoctor.dll") != nullptr;
+			return { cfg.banneredMareHostExit, cfg.skipArcadiaWithAssetDoctor, doctor };
+		}
+
 		[[nodiscard]] bool PolicyEligible(const LoadingFlowDoorContext& a_ctx, bool a_fromInterior)
 		{
 			const bool toInterior = (a_ctx.policyFlags & kLF_DoorFlag_DestIsInterior) != 0u;
@@ -345,6 +354,15 @@ namespace Portal::Scanner
 				if (!fromInterior && !toInterior && !gateBase)
 					return RE::BSContainer::ForEachResult::kContinue;
 				if (toInterior && !(fromInterior ? cfg.allowInteriorToInterior : cfg.allowExteriorToInterior)) {
+					return RE::BSContainer::ForEachResult::kContinue;
+				}
+				const auto test = LocalTest(cfg);
+				if (test.HostExit(hostCell->GetFormID(), toInterior)) {
+					LogSkippedDoor(a_ref->GetFormID(), "[StreetCheck] skip exterior from=0001605E", false);
+					return RE::BSContainer::ForEachResult::kContinue;
+				}
+				if (toInterior && test.SkipShop(fromInterior, ctx.destCellFormID)) {
+					LogSkippedDoor(a_ref->GetFormID(), "[StreetCheck] skip shop dest=000165B6 AssetDoctor", false);
 					return RE::BSContainer::ForEachResult::kContinue;
 				}
 				if (!PolicyEligible(ctx, fromInterior)) {
@@ -533,6 +551,9 @@ namespace Portal::Scanner
 
 			if (!g_loggedFirstTick) {
 				g_loggedFirstTick = true;
+				const auto test = LocalTest(cfg);
+				logger::info("[StreetCheck] hostExit={} skipShop={} assetDoctor={} trace={}",
+					test.hostExit, test.skipShop, test.assetDoctor, cfg.traceInteriorActors);
 				auto* cell = a_player->GetParentCell();
 				const auto look = PlayerLookDirXY(a_player);
 				logger::info("[Scanner] First PlayerUpdate tick ok (cell=0x{:08X}, look=({:.2f},{:.2f}))",
@@ -768,6 +789,15 @@ namespace Portal::Scanner
 				LoadingFlowDoorContext verifyCtx{};
 				const bool             fromInt = curCell && curCell->IsInteriorCell();
 				if (Bridge::QueryDoorPolicy(best->doorID, verifyCtx) && PolicyEligible(verifyCtx, fromInt)) {
+					// A fast recheck may still refer to a candidate from an earlier full scan.
+					const auto test = LocalTest(cfg);
+					const bool toInt = (verifyCtx.policyFlags & kLF_DoorFlag_DestIsInterior) != 0u;
+					if (test.HostExit(curCellID, toInt) || test.HostExit(curCellID, !best->isExterior) ||
+					    (toInt && test.SkipShop(fromInt, verifyCtx.destCellFormID)) ||
+					    (best->destCell && test.SkipShop(fromInt, best->destCell->GetFormID()))) {
+						ClearCandidate();
+						return;
+					}
 					if (best->isExterior) {
 						if (!fromInt && !GateTarget(a_player, best->door, verifyCtx, best->worldSpace, best->gridX, best->gridY)) {
 							ClearCandidate();
@@ -924,14 +954,17 @@ namespace Portal::Scanner
 		}
 		const bool fromInterior = hostCell && hostCell->IsInteriorCell();
 		const bool toInterior = (a_ctx.policyFlags & kLF_DoorFlag_DestIsInterior) != 0u;
-		const bool allowIntToExt = fromInterior && !toInterior && cfg.allowInteriorToExterior &&
+		const auto test = LocalTest(cfg);
+		const bool hostExit = test.HostExit(hostCellID, toInterior);
+		const bool hostShop = toInterior && test.SkipShop(fromInterior, a_ctx.destCellFormID);
+		const bool allowIntToExt = fromInterior && !toInterior && !hostExit && cfg.allowInteriorToExterior &&
 		                           RemoteCellLite::ExteriorSupported() &&
 		                           (a_ctx.policyFlags & kLF_DoorFlag_IsAutoOrFrameless) == 0u;
 		auto* sourceDoor = RE::TESForm::LookupByID<RE::TESObjectREFR>(doorID);
 		const bool gate = !fromInterior && !toInterior && GateEnabled() && sourceDoor &&
 		                  a_ctx.effectiveDoorFormID == a_ctx.sourceDoorFormID &&
 		                  doorID == a_ctx.sourceDoorFormID && RemoteCellLite::MatchesCityGate(player, sourceDoor);
-		const bool policyAllow = PolicyEligible(a_ctx, fromInterior) &&
+		const bool policyAllow = !hostShop && PolicyEligible(a_ctx, fromInterior) &&
 		                         ((fromInterior && toInterior && cfg.allowInteriorToInterior) ||
 		                          (!fromInterior && toInterior && cfg.allowExteriorToInterior) ||
 		                          allowIntToExt || gate);
@@ -963,6 +996,9 @@ namespace Portal::Scanner
 		}
 
 		if (!policyAllow || doorID == 0) {
+			if (hostExit || hostShop)
+				logger::info("[StreetCheck] host door={:08X} from={:08X} dest={:08X} innExit={} shop={}",
+					doorID, hostCellID, a_ctx.destCellFormID, hostExit, hostShop);
 			if (!fromInterior && !toInterior && cfg.allowCityGates)
 				logger::info("[CityGate] host door={:08X} held={:08X} ready={} flags=0x{:X}",
 					doorID, RemoteCellLite::HeldDoor(), RemoteCellLite::IsReady(), a_ctx.policyFlags);

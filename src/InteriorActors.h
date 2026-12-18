@@ -155,6 +155,9 @@ namespace Portal::InteriorActors
 	{
 	public:
 		using Token = std::uintptr_t;
+		// Every distinct model counts, including rejected or naturally visited
+		// ones. Keep this bounded working set separate from the 32 trace rows.
+		static constexpr unsigned capacity = 96;
 		struct Pick
 		{
 			Token model{};
@@ -163,12 +166,13 @@ namespace Portal::InteriorActors
 		};
 		struct List
 		{
-			std::array<Pick, maxActors> items{};
+			std::array<Pick, capacity> items{};
 			unsigned count{};
 		};
 		struct Stats
 		{
 			unsigned ticks{}, checks{}, anchors{}, natural{}, submitted7{}, submitted2{}, submitted5{}, outside5{}, overflow{}, overlap{};
+			unsigned peakModels{};
 		};
 
 		static constexpr bool Eligible(unsigned code, bool flag, float fade, bool aperture = false)
@@ -190,12 +194,13 @@ namespace Portal::InteriorActors
 		{
 			for (unsigned i = 0; i < candidates.count; ++i)
 				if (candidates.items[i].model == model) return &candidates.items[i];
-			if (candidates.count == maxActors) {
+			if (candidates.count == candidates.items.size()) {
 				++stats.overflow;
 				block = true;
 				return nullptr;
 			}
 			auto& item = candidates.items[candidates.count++];
+			if (candidates.count > stats.peakModels) stats.peakModels = candidates.count;
 			item = { model };
 			return &item;
 		}

@@ -141,6 +141,12 @@ namespace Portal::Config
 			} else if (section == "preattach") {
 				if (key == "bintentpreattach") {
 					out.intentPreAttach = ParseBool(val, out.intentPreAttach);
+				} else if (key == "bbanneredmarehostexit") {
+					out.banneredMareHostExit = ParseBool(val, out.banneredMareHostExit);
+				} else if (key == "bkeepinndoormanager") {
+					out.keepInnDoorManager = ParseBool(val, out.keepInnDoorManager);
+				} else if (key == "bskiparcadiawithassetdoctor") {
+					out.skipArcadiaWithAssetDoctor = ParseBool(val, out.skipArcadiaWithAssetDoctor);
 				} else if (key == "fpreattachdistance") {
 					out.preAttachDistance = ParseFloat(val, out.preAttachDistance, 64.0f, 1200.0f);
 				} else if (key == "fdetachdistance") {
@@ -232,7 +238,7 @@ namespace Portal::Config
 				} else if (key == "bdoorwayskybackdrop") {
 					out.doorwaySkyBackdrop = ParseBool(val, out.doorwaySkyBackdrop);
 				} else if (key == "bstepexteriorhavok") {
-					out.stepExteriorHavok = ParseBool(val, out.stepExteriorHavok);
+					out.requestedExteriorStep = ParseBool(val, out.requestedExteriorStep);
 				} else if (key == "fdooropendurationsec") {
 					out.doorOpenDurationSec = ParseFloat(val, out.doorOpenDurationSec, 0.05f, 3.0f);
 				} else if (key == "fdooropenangledeg") {
@@ -296,6 +302,8 @@ namespace Portal::Config
 		}
 		Publish(cfg);
 		logger::info("[ActorDispatch] enabled={} show={} clip={} aperture5={}", cfg.interiorActorPreviewCull, cfg.showMergedActors, cfg.nativeClipMask, cfg.interiorActorAperture);
+		logger::info("[ExteriorSafety] policy promote=false step={} legacyStep={} hostExit={} keepManager={} skipShop={}",
+			cfg.stepExteriorHavok, cfg.requestedExteriorStep, cfg.banneredMareHostExit, cfg.keepInnDoorManager, cfg.skipArcadiaWithAssetDoctor);
 		logger::info("[ActorPreview] enabled={} verbose={} gpu={}", cfg.traceInteriorActors, cfg.verboseLog, cfg.gpuMotionProbe);
 		logger::info("[Config] loaded {} (enabled={} intent={} dist={:.0f}/{:.0f} extDist={:.0f}/{:.0f} dot>={:.2f} hold={:.2f}s settle={:.2f}s quiet={:.2f}s ext2int={} int2int={} int2ext={} handExt={} skipAutosave={} shieldLF={} M2[live={} clip={} roomCull={} anim={} actors={} extSky={} extLOD={} extLight={} skyBackdrop={} extHavok={} open={:.2f}s swing={:.0f}deg/keepVanilla>={:.0f}deg cross={:.1f} cooldown={:.2f}s autoFallbackClip={} ratio={:.2f} windows={}])",
 			iniPath.string(), cfg.enabled, cfg.intentPreAttach,

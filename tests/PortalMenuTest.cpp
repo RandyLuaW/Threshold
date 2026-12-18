@@ -89,7 +89,21 @@ namespace Portal::Menu
 		auto original = GetBytes(path);
 		Config::Load();
 		const auto active = Config::Get();
-		Check(active.dialWeatherPreview && !active.traceDoorWeather, "release packaged weather preview on, trace off");
+		Check(active.dialWeatherPreview && !active.traceDoorWeather, "weather preview without tracing");
+		Check(active.banneredMareHostExit && active.keepInnDoorManager && active.skipArcadiaWithAssetDoctor &&
+			!active.requestedExteriorStep && !active.stepExteriorHavok, "packaged Whiterun safety settings");
+		{
+			Config::Settings defaults{}, old{};
+			std::istringstream missing("[PreAttach]\nbIntentPreAttach=1\n");
+			Check(Config::Parse(missing, defaults) && defaults.banneredMareHostExit && !defaults.keepInnDoorManager &&
+				defaults.skipArcadiaWithAssetDoctor, "missing manager setting preserves normal freeze");
+			std::istringstream overrides("[PreAttach]\nbKeepInnDoorManager=0\nbBanneredMareHostExit=0\n"
+				"bSkipArcadiaWithAssetDoctor=0\n[PortalM2]\nbStepExteriorHavok=1\n");
+			old.keepInnDoorManager = true;
+			Check(Config::Parse(overrides, old) && !old.keepInnDoorManager && !old.banneredMareHostExit &&
+				!old.skipArcadiaWithAssetDoctor && old.requestedExteriorStep && !old.stepExteriorHavok,
+				"independent controls and inert legacy exterior step");
+		}
 		Check(active.openShaders227, "2.27 profile requested by R32");
 		{
 			Config::Settings prior{};
@@ -134,17 +148,14 @@ namespace Portal::Menu
 		settings.interiorActorPreviewCull = true;
 		Check(Config::Parse(disabled, settings) && !settings.interiorActorPreviewCull, "independent visibility opt-out");
 	}
-	Check(!active.traceInteriorActors && !active.verboseLog && !active.gpuMotionProbe, "release diagnostics off by default");
+	Check(!active.traceInteriorActors && !active.verboseLog && !active.gpuMotionProbe, "quiet defaults");
 	{
 		Config::Settings old{};
 		std::istringstream previous("[General]\nbVerboseLog=0\nbGpuMotionProbe=0\n");
-		Check(Config::Parse(previous, old) && !old.traceInteriorActors, "old INI keeps actor trace off");
-		Config::Settings optIn{};
-		std::istringstream enabled("[General]\nbTraceInteriorActors=1\nbVerboseLog=0\n");
-		Check(Config::Parse(enabled, optIn) && optIn.traceInteriorActors && !optIn.verboseLog,
-			"actor trace can be enabled independently of verbose logs");
+		Check(Config::Parse(previous, old) && !old.traceInteriorActors, "tracing requires explicit opt-in");
+		std::istringstream trace("[General]\nbTraceInteriorActors=1\n");
+		Check(Config::Parse(trace, old) && old.traceInteriorActors, "actor diagnostic opt-in");
 		Config::Settings optOut{};
-		optOut.traceInteriorActors = true;
 		std::istringstream disabled("[General]\nbTraceInteriorActors=0\nbVerboseLog=1\n");
 		Check(Config::Parse(disabled, optOut) && !optOut.traceInteriorActors && optOut.verboseLog,
 			"actor trace can be disabled without muting detailed logs");
@@ -195,6 +206,10 @@ namespace Portal::Menu
 		queued();
 		Check(Update(idle) && !state.Dirty() && Config::Get().gpuMotionProbe, "reload");
 		Check(Config::Get().openShaders227 && Config::Get().dialWeatherPreview && !Config::Get().traceDoorWeather, "menu reload preserves weather and lighting");
+		Check(Config::Get().banneredMareHostExit && Config::Get().keepInnDoorManager &&
+			Config::Get().skipArcadiaWithAssetDoctor && !Config::Get().traceInteriorActors &&
+			Config::Get().interiorActorPreviewCull && Config::Get().interiorActorAperture,
+			"save and reload preserve routing and visibility with tracing off");
 		const auto old = labels;
 		fs::copy_file(zh, "Data/SKSE/Plugins/Threshold_Lang.ini");
 		LoadLabels(Config::LangPath);
@@ -252,7 +267,7 @@ int main(int argc, char** argv)
 	try {
 		const auto ini = fs::absolute(argv[1]);
 		const auto zh = fs::absolute(argv[2]);
-		const auto scratch=fs::absolute("dev/LoadingFlowPortal/build")/("MenuTest-"+std::to_string(GetCurrentProcessId())+"-"+std::to_string(GetTickCount64()));
+		const auto scratch=fs::absolute(argv[0]).parent_path()/("MenuTest-"+std::to_string(GetCurrentProcessId())+"-"+std::to_string(GetTickCount64()));
 		if (!fs::create_directory(scratch)) return 3;
 		fs::current_path(scratch);
 		Portal::Menu::Test(ini,zh);

@@ -37,7 +37,7 @@ namespace Portal::RemoteCellLite
 	// Per-frame tick (main thread): checks health, adopts late lights, streams persistent refs, monitors queued refs.
 	void Update(float a_delta);
 
-	// End-of-frame tick (main thread, after queued tasks): steps held space's Havok world once ready.
+	// End-of-frame tick only for a ready, unmerged interior with its own enabled Havok world.
 	void StepAtEndOfFrame();
 
 	// Releases held space:

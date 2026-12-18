@@ -9,6 +9,9 @@ namespace Portal::Config
 	{
 		bool  enabled = true;
 		bool  intentPreAttach = true;
+		bool  banneredMareHostExit = true;
+		bool  keepInnDoorManager = false;  // Only the matching front door opts in via INI.
+		bool  skipArcadiaWithAssetDoctor = true;
 		float preAttachDistance = 350.0f;
 		float detachDistance = 550.0f;
 		float requestedDetach = 550.0f;
@@ -46,7 +49,7 @@ namespace Portal::Config
 		bool  resetSMP = true;
 		bool  shieldWithLoadingFlow = false;
 		bool  verboseLog = false;
-		bool  traceInteriorActors = false;  // Opt-in actor preview diagnostic (off by default in release).
+		bool  traceInteriorActors = false;
 		bool  gpuMotionProbe = false;
 		bool  openShaders227 = false;
 		bool  dialWeatherPreview = false;
@@ -65,13 +68,14 @@ namespace Portal::Config
 		bool  animateMergedRefs = true;
 		bool  showMergedActors = true;
 		bool  interiorActorAperture = false;
-		bool  interiorActorPreviewCull = false;  // Explicit opt-in in the local test package.
+		bool  interiorActorPreviewCull = false;
 		bool  showExteriorSky = true;
-		// M4c: exterior distant LOD, outdoor lighting swap, doorway sky backdrop (Open Shaders safe), and exterior Havok stepping.
+		// M4c: exterior distant LOD, outdoor lighting swap and doorway sky backdrop.
 		bool  showExteriorLOD = true;
 		bool  exteriorLightingSwap = true;
 		bool  doorwaySkyBackdrop = true;
-		bool  stepExteriorHavok = true;
+		bool  requestedExteriorStep = false;  // Log legacy INI intent only.
+		static constexpr bool stepExteriorHavok = false;
 		float doorOpenDurationSec = 0.35f;
 		// F10: many Skyrim doors only crack open in their vanilla "Open" sequence (vanilla hides it behind the
 		// fade to black). When the vanilla swing is narrower than doorVanillaKeepDeg we compute a full hinge
