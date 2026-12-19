@@ -2,7 +2,7 @@
 <fomod>
   <Name>Threshold</Name>
   <Author>RandyLua</Author>
-  <Version>1.0.0</Version>
-  <Description>Live clipped doorways and background cell preloading for Skyrim SE 1.5.97, AE 1.6.x (experimental, unverified), and AE 1.7.x (experimental, unverified). Release 1.0.0 ships the stable R56 baseline (exterior physics isolation, Bannered Mare safe host exit and front-door manager preservation, 96-slot interior NPC doorway re-check, AssetDoctor Arcadia's Cauldron guard) plus all AE 1.6.1130+ and D3D11 vtable fixes. Requires LoadingFlow 1.4.0+ (Companion API v1).</Description>
+  <Version>1.0.1</Version>
+  <Description>Live clipped doorways and background cell preloading for Skyrim SE 1.5.97, AE 1.6.x (experimental, unverified), and AE 1.7.x (experimental, unverified). Release 1.0.1 adds upright single-door hinge improvements, Riverwood Trader doorway alignment, Bannered Mare front-door interior preview stepping and interior-side reopen stability, and automatic host fallback for vertical/ladder/trapdoor doors, alongside all 1.0.0 safeguards and AE 1.6.1130+ / D3D11 vtable fixes. Requires LoadingFlow 1.4.0+ (Companion API v1).</Description>
   <Website>https://github.com/RandyLuaW/Threshold</Website>
 </fomod>

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "FrameClip.h"
 #include <RE/Skyrim.h>
 
 #include <cstdint>
@@ -33,7 +34,7 @@ namespace Portal::NativeRenderLite
 	[[nodiscard]] bool InteriorActorInDoor(const RE::NiAVObject* root, const RE::NiCamera* camera,
 		const RE::NiBound& bound) noexcept;
 
-	void SetDoor(const DoorwayMaskSpec& a_spec);
+	void SetDoor(const DoorwayMaskSpec& a_spec, const FrameClip::Alternative& probe);
 	void ClearDoor();
 	void ResetSessionState() noexcept;
 

@@ -1,12 +1,14 @@
 #include "DoorGeometry.h"
 
 #include "Config.h"
+#include "DoorSwing.h"
 #include "PreviewPhysics.h"
 #include "RemoteCellLite.h"
 
 #include <SKSE/SKSE.h>
 
 #include <algorithm>
+#include <cfloat>
 #include <array>
 #include <cmath>
 #include <cstring>
@@ -391,7 +393,7 @@ namespace Portal::DoorGeometry
 		// in any of the 2196 door NIFs on this machine. The old code branched on VF_FULLPREC and therefore
 		// always decoded half floats, producing HALF_MAX-sized garbage (65504.0) for the doorway bounds.
 		void AccumulateGeometryPoints(RE::NiAVObject* a_root, const RE::NiTransform* a_frameOverride, bool a_excludeBlack,
-			std::vector<RE::NiPoint3>& a_outWorldPts, std::uint32_t* a_outRejectedVerts = nullptr)
+			std::vector<RE::NiPoint3>& a_outWorldPts, std::uint32_t* a_outRejectedVerts = nullptr, bool* allRaw = nullptr)
 		{
 			WalkSubtree(a_root, [&](RE::NiAVObject* a_obj) {
 				if (a_excludeBlack && IsDoorToBlack(a_obj)) {
@@ -430,6 +432,7 @@ namespace Portal::DoorGeometry
 						return;
 					}
 				}
+				if (allRaw) *allRaw = false;
 				// Fallback to NiBound sphere center if rawVertexData was stripped
 				const auto& b = geo->worldBound;
 				if (b.radius > 0.0f && b.radius < 2000.0f) {
@@ -599,28 +602,57 @@ namespace Portal::DoorGeometry
 		}
 
 		// Collects doorway points from the animated leaves when available, otherwise from the whole root.
-		void CollectAperturePoints(RE::NiAVObject* a_root, std::vector<RE::NiPoint3>& a_outPts)
+		bool CollectAperturePoints(RE::NiAVObject* a_root, std::vector<RE::NiPoint3>& a_outPts)
 		{
-			if (!a_root) {
-				return;
-			}
+			if (!a_root) return false;
+			bool allRaw = true;
 			std::uint32_t           rejected = 0;
 			std::vector<LeafTrack>  tracks;
 			if (CollectLeafTracks(a_root, tracks)) {
 				for (const auto& tr : tracks) {
-					AccumulateGeometryPoints(tr.target, nullptr, true, a_outPts, &rejected);
+					AccumulateGeometryPoints(tr.target, nullptr, true, a_outPts, &rejected, &allRaw);
 				}
 			}
 			if (a_outPts.empty()) {
+				allRaw = false;
 				AccumulateGeometryPoints(a_root, nullptr, true, a_outPts, &rejected);
 			}
 			if (rejected > 0) {
 				logger::warn("[DoorGeo] Rejected {} implausible vertex coordinate(s) while decoding door geometry (float32 decode guard)",
 					rejected);
 			}
+			return allRaw && rejected == 0;
 		}
 
-		DoorwayAperture ComputeAperture(RE::TESObjectREFR* a_door, RE::TESObjectREFR* a_otherDoor)
+		// Measure both local axes in world space, independent of the arrival
+		// marker. The marker only selects the sign and rejects ambiguous sides.
+		DoorwayAperture ObserveFrame(RE::NiAVObject* root, const std::vector<RE::NiPoint3>& points,
+			const DoorwayAperture& live, bool rawLeaves)
+		{
+			DoorwayAperture frame{};
+			if (!rawLeaves || points.size() < 8 || live.source != ApertureSource::kVertices) return frame;
+			const auto& r = root->world.rotate;
+			const FrameClip::XY x{ r.entry[0][0], r.entry[1][0] }, y{ r.entry[0][1], r.entry[1][1] };
+			float x0 = FLT_MAX, y0 = FLT_MAX, x1 = -FLT_MAX, y1 = -FLT_MAX;
+			for (const auto& p : points) {
+				const FrameClip::XY q{ p.x - live.center.x, p.y - live.center.y };
+				const float a = FrameClip::Dot(x, q), b = FrameClip::Dot(y, q);
+				if (!std::isfinite(a) || !std::isfinite(b)) return frame;
+				x0 = std::min(x0, a);
+				x1 = std::max(x1, a);
+				y0 = std::min(y0, b);
+				y1 = std::max(y1, b);
+			}
+			const auto n = FrameClip::Normal(x, y, x1 - x0, y1 - y0, { live.inward.x, live.inward.y });
+			if (n.x == 0 && n.y == 0) return frame;
+			frame.inward = { n.x, n.y, 0 };
+			frame.source = ApertureSource::kVertices;
+			frame.valid = MeasureSubtreeInDoorFrame(points, frame.inward, kMaxApertureHalfWidth,
+				frame.center, frame.right, frame.halfWidth, frame.halfHeight, frame.halfDepth);
+			return frame;
+		}
+
+		DoorwayAperture ComputeAperture(RE::TESObjectREFR* a_door, RE::TESObjectREFR* a_otherDoor, DoorwayAperture* probe)
 		{
 			DoorwayAperture ap{};
 			auto*           root = a_door ? a_door->Get3D(false) : nullptr;
@@ -630,8 +662,9 @@ namespace Portal::DoorGeometry
 
 			const RE::NiPoint3      inward = HorizontalForwardFromTeleport(a_door, a_otherDoor);
 			std::vector<RE::NiPoint3> pts;
-			CollectAperturePoints(root, pts);
+			const bool raw = CollectAperturePoints(root, pts);
 			FillAperture(root, pts, inward, a_door, ap);
+			if (probe) *probe = ObserveFrame(root, pts, ap, raw);
 			return ap;
 		}
 
@@ -769,6 +802,9 @@ namespace Portal::DoorGeometry
 				const float                    raw = s_t.get() ? *s_t.get() : 0.0f;
 				return (std::isfinite(raw) && raw > 0.0f) ? raw : 0.0f;
 			}();
+			const bool observe = doorID == PreviewPhysics::Inn::exitDoor && Config::Get().traceInnDoor;
+			const auto leaves = g_pendingLinked.culledObjects.size();
+			unsigned restoredVis{}, hidden{};
 			for (const auto& c : g_pendingLinked.culledObjects) {
 				if (c.obj) {
 					c.obj->SetAppCulled(c.wasCulled);
@@ -779,11 +815,30 @@ namespace Portal::DoorGeometry
 					WalkSubtree(c.obj.get(), [](RE::NiAVObject* a_o) {
 						a_o->previousWorld = a_o->world;
 					});
+					if (observe) {
+						const bool culled = c.obj->GetAppCulled();
+						hidden += culled;
+						restoredVis += culled == c.wasCulled && c.obj->parent;
+					}
 				}
 			}
 			g_pendingLinked.culledObjects.clear();
 			for (const auto& col : g_pendingLinked.collisions) {
 				RestoreCollisionEntry(col, attachedWorld);
+			}
+			if (observe) {
+				const auto* expected = attachedWorld ? attachedWorld->referencedObject.get() : nullptr;
+				unsigned removed{}, restored{};
+				for (const auto& col : g_pendingLinked.collisions) {
+					if (!col.removedFromWorld) continue;
+					++removed;
+					const auto* body = col.body ? static_cast<const RE::hkpWorldObject*>(col.body->referencedObject.get()) : nullptr;
+					if (body && expected && body->world == expected) ++restored;
+				}
+				logger::info("[InnDoor] restore door={:08X} reason={} delay={:.3f} removed={} restored={} world={} "
+				             "objects={} restoredVis={} hidden={}",
+					doorID, a_reason, g_pendingLinked.elapsedSec, removed, restored, expected != nullptr, leaves, restoredVis, hidden);
+				if (auto log = spdlog::default_logger()) log->flush();
 			}
 			g_pendingLinked.collisions.clear();
 			g_pendingLinked.active = false;
@@ -832,9 +887,10 @@ namespace Portal::DoorGeometry
 					if (netimmerse_cast<RE::NiMultiTargetTransformController*>(ctrl)) ++writers;
 				}
 			});
-			const bool keep = PreviewPhysics::WhiterunTest::KeepManager(Config::Get().keepInnDoorManager,
+			const auto& cfg = Config::Get();
+			const bool keep = PreviewPhysics::WhiterunTest::KeepManager(cfg.keepInnDoorManager,
 				g_door.sourceDoorID, g_door.linkedDoorID, base, g_door.tracks.size(),
-				g_door.frozenControllers.size(), managers, writers);
+				g_door.frozenControllers.size(), managers, writers, cfg.keepInnExitManager);
 			// An NPC may start a native sequence during the preview. The manager
 			// must stay out of both the per-frame freeze and the final restore.
 			// The leaf writer still stays frozen to protect the open pose.
@@ -844,11 +900,12 @@ namespace Portal::DoorGeometry
 				});
 			}
 			for (auto& c : g_door.frozenControllers) c.ctrl->flags.reset(RE::NiTimeController::Flag::kActive);
-			if (Config::Get().verboseLog) {
-				if (g_door.sourceDoorID == PreviewPhysics::WhiterunTest::front) {
-					logger::info("[InnSequence] begin door={:08X} peer={:08X} base={:08X} keep={} managers={} writers={} frozen={}",
-						g_door.sourceDoorID, g_door.linkedDoorID, base, keep, managers, writers, g_door.frozenControllers.size());
-				}
+			if ((cfg.verboseLog || cfg.traceInnDoor) && (g_door.sourceDoorID == PreviewPhysics::WhiterunTest::front ||
+			    g_door.sourceDoorID == PreviewPhysics::Inn::exitDoor)) {
+				logger::info("[InnSequence] begin door={:08X} peer={:08X} base={:08X} keep={} managers={} writers={} frozen={}",
+					g_door.sourceDoorID, g_door.linkedDoorID, base, keep, managers, writers, g_door.frozenControllers.size());
+			}
+			if (cfg.verboseLog) {
 				logger::info("[DoorGeo] Froze {} controller(s) on door 0x{:08X} (managers={} transform={} other={})",
 					g_door.frozenControllers.size(), g_door.sourceDoorID, managers - unsigned(keep), transforms, others);
 			}
@@ -928,6 +985,36 @@ namespace Portal::DoorGeometry
 						i, rotDiff, posDiff, static_cast<int>(g_door.phase));
 				}
 			}
+		}
+
+		// Sample only at opening boundaries. App cull flags alone cannot prove a draw.
+		void LogSourceLeaf(const char* a_phase)
+		{
+			if (g_door.tracks.size() != 1 || !g_door.tracks.front().forcedSwing) {
+				return;
+			}
+			const auto& tr = g_door.tracks.front();
+			auto* leaf = tr.target;
+			std::uint32_t shapes = 0, hidden = 0, exempt = 0;
+			WalkSubtree(leaf, [&](RE::NiAVObject* obj) {
+				if (obj->AsGeometry() && !IsDoorToBlack(obj)) {
+					++shapes;
+					hidden += obj->GetAppCulled() ? 1u : 0u;
+					exempt += g_door.exemptLeafSubtree.contains(obj) ? 1u : 0u;
+				}
+			});
+			bool parentHidden = false;
+			for (auto* node = leaf->parent; node; node = node->parent) {
+				if (node->GetAppCulled()) {
+					parentHidden = true;
+					break;
+				}
+			}
+			const auto& pin = leaf->world.translate;
+			logger::info("[DoorLeaf] door={:08X} phase={} pin=({:.1f},{:.1f},{:.1f}) localDrift={:.3f} "
+				"culled={} parentCulled={} shapes={} hidden={} exempt={}",
+				g_door.sourceDoorID, a_phase, pin.x, pin.y, pin.z, (leaf->local.translate - tr.restLocal.translate).Length(),
+				leaf->GetAppCulled(), parentHidden, shapes, hidden, exempt);
 		}
 
 		void ApplyLeafFraction(float a_t)
@@ -1067,7 +1154,7 @@ namespace Portal::DoorGeometry
 		// sees it because vanilla fades to black). Since the live doorway has to stay open, we keep the
 		// vanilla pose when it already swings wide and otherwise compute a full hinge swing in world space,
 		// choosing the hinge edge and rotation direction by measuring what actually clears the doorway.
-		void BuildOpenPoses(std::vector<LeafTrack>& a_tracks, const DoorwayAperture& a_ap)
+		void BuildOpenPoses(std::vector<LeafTrack>& a_tracks, const DoorwayAperture& a_ap, RE::FormID a_sourceID)
 		{
 			const float targetDeg = Config::Get().doorOpenAngleDeg;
 			const float keepDeg = Config::Get().doorVanillaKeepDeg;
@@ -1164,20 +1251,29 @@ namespace Portal::DoorGeometry
 				}
 				const RE::NiTransform w = tr.target->world;
 
-				// Candidate hinges: prefer the NIF's own leaf node origin first (true hinge pin in standard door
-				// meshes like WRDragonDoor01's DoorLDummy/DoorRDummy) and fall back to the leaf horizontal extremes
-				// only when they clear noticeably more of the doorway (> 3% margin).
-				std::vector<RE::NiPoint3> pivots;
-				pivots.push_back(w.translate);
-				pivots.push_back(a_ap.center + a_ap.right * maxR + a_ap.inward * midD + a_ap.up * midZ);
-				pivots.push_back(a_ap.center + a_ap.right * minR + a_ap.inward * midD + a_ap.up * midZ);
+				// end * inverse(rest) is in parent space. Require a closed start key and
+				// project the axis to world Z before scoring the world-space swings.
+				const auto startDelta = QuatMul(tr.startPose.rotate, QuatConj(MatrixToQuat(tr.restLocal.rotate)));
+				const bool fixedOrigin = tr.hasRotate && std::fabs(startDelta.w) >= 0.99996f &&
+					(tr.startPose.translate - tr.restLocal.translate).Length() <= 0.05f &&
+					(tr.endPose.translate - tr.restLocal.translate).Length() <= 0.05f &&
+					std::fabs(tr.startPose.scale - tr.restLocal.scale) <= 1e-4f &&
+					std::fabs(tr.endPose.scale - tr.restLocal.scale) <= 1e-4f;
+				const auto offset = w.translate - a_ap.center;
+				const DoorSwing::Hinge hinge{ a_tracks.size(), vanillaDeg, MulPoint(pw.rotate, vanillaAxis).z,
+					Dot3(offset, a_ap.right), Dot3(offset, a_ap.inward), minR, maxR, minD, maxD, fixedOrigin };
+				const int direction = hinge.Direction();
+				using DoorSwing::Pivot;
+				const std::array pivots{
+					w.translate,
+					a_ap.center + a_ap.right * maxR + a_ap.inward * midD + a_ap.up * midZ,
+					a_ap.center + a_ap.right * minR + a_ap.inward * midD + a_ap.up * midZ
+				};
 
-				RE::NiPoint3 bestPivot{};
-				float        bestAngle = targetRad;
-				float        bestBlock = 2.0f;
-				float        bestGain = -std::numeric_limits<float>::max();
-				bool         found = false;
-				for (const auto& pivot : pivots) {
+				DoorSwing::Candidate best{};
+				bool found = false;
+				for (const auto id : { Pivot::Node, Pivot::Right, Pivot::Left }) {
+					const auto& pivot = pivots[static_cast<std::size_t>(id)];
 					for (const float angle : { targetRad, -targetRad }) {
 						const float c = std::cos(angle);
 						const float s = std::sin(angle);
@@ -1185,20 +1281,16 @@ namespace Portal::DoorGeometry
 						const RE::NiPoint3 moved{ pivot.x + c * rel.x - s * rel.y, pivot.y + s * rel.x + c * rel.y, centroid.z };
 						const float gain = Dot3(moved - centroid, a_ap.inward);
 						const float block = DoorwayBlockFraction(pts, pivot, angle, a_ap);
-						// Prefer a leaf that swings away from the host; among those, the one that clears the most.
-						const bool better = !found ||
-							(gain > 0.0f && bestGain <= 0.0f) ||
-							((gain > 0.0f) == (bestGain > 0.0f) && block + 0.03f < bestBlock);
-						if (better) {
+						const DoorSwing::Candidate candidate{ id, angle, gain, block };
+						if (!found || candidate.Beats(best, direction)) {
 							found = true;
-							bestPivot = pivot;
-							bestAngle = angle;
-							bestBlock = block;
-							bestGain = gain;
+							best = candidate;
 						}
 					}
 				}
 
+				const auto& bestPivot = pivots[static_cast<std::size_t>(best.pivot)];
+				const float bestAngle = best.angle;
 				RE::NiTransform nw{};
 				nw.scale = w.scale;
 				nw.rotate = MulMat3(MakeZRotation(bestAngle), w.rotate);
@@ -1213,15 +1305,21 @@ namespace Portal::DoorGeometry
 				nl.rotate = MulMat3(rt, nw.rotate);
 				nl.translate = MulPoint(rt, nw.translate - pw.translate) / ps;
 				nl.scale = nw.scale / ps;
+				if (best.Authored(direction)) {
+					// Keep the native pin fixed through interpolation, even far from world zero.
+					nl.translate = tr.restLocal.translate;
+					nl.scale = tr.restLocal.scale;
+				}
 
 				tr.openLocal = nl;
 				tr.openQuat = MatrixToQuat(nl.rotate);
 				tr.forcedSwing = true;
-				if (Config::Get().verboseLog) {
-					logger::info("[DoorGeo] leaf[{}] '{}' vanilla open = {:.1f} deg (axis {:.2f},{:.2f},{:.2f}) -> forced swing {:.1f} deg "
-								 "about pivot ({:.1f},{:.1f},{:.1f}) inwardGain={:.1f} residualBlock={:.2f}",
-						i, leafName, vanillaDeg, vanillaAxis.x, vanillaAxis.y, vanillaAxis.z, bestAngle * 180.0f / 3.14159265f,
-						bestPivot.x, bestPivot.y, bestPivot.z, bestGain, bestBlock);
+				if (a_tracks.size() == 1 || Config::Get().verboseLog) {
+					logger::info("[DoorSwing] door={:08X} leaf={} '{}' native={:.1f} axisZ={:.3f} fixed={} pinR={:.1f} "
+						"policy={} angle={:.1f} pivot=({:.1f},{:.1f},{:.1f}) gain={:.1f} block={:.2f}",
+						a_sourceID, i, leafName, vanillaDeg, hinge.worldAxisZ, fixedOrigin, hinge.pinR,
+						best.Authored(direction) ? "native-pin" : "clearance", bestAngle * 180.0f / 3.14159265f,
+						bestPivot.x, bestPivot.y, bestPivot.z, best.gain, best.block);
 				}
 			}
 		}
@@ -1273,7 +1371,12 @@ namespace Portal::DoorGeometry
 		if (!a_sourceDoor || !a_linkedDoor) {
 			return m;
 		}
-		const auto apSrc = ComputeAperture(a_sourceDoor, a_linkedDoor);
+		const auto& cfg = Config::Get();
+		const bool trace = cfg.traceFrameClip;
+		const bool trial = cfg.riverwoodFrame && REL::Module::get().version() == REL::Version{ 1, 5, 97, 0 } &&
+		                   FrameClip::Trader(a_sourceDoor->GetFormID(), a_linkedDoor->GetFormID());
+		DoorwayAperture frameSrc{}, frameDst{};
+		auto apSrc = ComputeAperture(a_sourceDoor, a_linkedDoor, (trace || trial) ? &frameSrc : nullptr);
 		if (!apSrc.valid) {
 			return m;
 		}
@@ -1297,13 +1400,76 @@ namespace Portal::DoorGeometry
 		DoorwayAperture apDst{};
 		if (auto* linked3D = a_linkedDoor->Get3D(false)) {
 			std::vector<RE::NiPoint3> pts;
-			CollectAperturePoints(linked3D, pts);
+			const bool raw = CollectAperturePoints(linked3D, pts);
 			FillAperture(linked3D, pts, destInward, a_linkedDoor, apDst);
+			if (trace || trial) frameDst = ObserveFrame(linked3D, pts, apDst, raw);
 		}
 		if (!apDst.valid) {
 			apDst.center = a_linkedDoor->GetPosition() + RE::NiPoint3{ 0.0f, 0.0f, apSrc.halfHeight };
 			apDst.inward = destInward;
 			apDst.right = { destInward.y, -destInward.x, 0.0f };
+		}
+
+		m.sourceDoorID = a_sourceDoor->GetFormID();
+		m.linkedDoorID = a_linkedDoor->GetFormID();
+		if (trace || trial) {
+			const auto markerValid = [](RE::TESObjectREFR* from, RE::TESObjectREFR* to) {
+				auto* tp = from->extraList.GetByType<RE::ExtraTeleport>();
+				if (!tp || !tp->teleportData || tp->teleportData->linkedDoor.get().get() != to) return false;
+				const auto delta = tp->teleportData->position - to->GetPosition();
+				const float d2 = delta.x * delta.x + delta.y * delta.y;
+				return std::isfinite(d2) && d2 >= 1.f;
+			};
+			const bool markers = markerValid(a_sourceDoor, a_linkedDoor) && markerValid(a_linkedDoor, a_sourceDoor);
+			const bool paired = markers && frameSrc.valid && frameDst.valid && RemoteCellLite::HeldCityGate().sourceDoor == 0;
+			const auto fits = [](const DoorwayAperture& old, const DoorwayAperture& face) {
+				const auto off = face.center - old.center;
+				return FrameClip::TraderFace(face.halfWidth, face.halfDepth, std::hypot(off.x, off.y),
+					old.inward.x * face.inward.x + old.inward.y * face.inward.y);
+			};
+			const bool applied = trial && paired && fits(apSrc, frameSrc) && fits(apDst, frameDst);
+			const auto yaw = [](const DoorwayAperture& src, const DoorwayAperture& dst) {
+				return std::atan2(dst.inward.x, dst.inward.y) - std::atan2(src.inward.x, src.inward.y);
+			};
+			const auto degrees = [](float a) { return std::remainder(a * (180.f / 3.14159265f), 360.f); };
+			const float markerYaw = yaw(apSrc, apDst);
+			const float frameYaw = paired ? yaw(frameSrc, frameDst) : markerYaw;
+			if (trace) {
+				const auto report = [](RE::FormID id, const DoorwayAperture& live, const DoorwayAperture& frame) {
+					logger::info("[FrameAxis] id={:08X} valid={} marker=({:.4f},{:.4f}) halfWD=({:.2f},{:.2f}) "
+						"normal=({:.4f},{:.4f}) frameWD=({:.2f},{:.2f}) shiftXY=({:.2f},{:.2f})",
+						id, frame.valid, live.inward.x, live.inward.y, live.halfWidth, live.halfDepth,
+						frame.valid ? frame.inward.x : 0.f, frame.valid ? frame.inward.y : 0.f,
+						frame.valid ? frame.halfWidth : 0.f, frame.valid ? frame.halfDepth : 0.f,
+						frame.valid ? frame.center.x - live.center.x : 0.f, frame.valid ? frame.center.y - live.center.y : 0.f);
+				};
+				report(m.sourceDoorID, apSrc, frameSrc);
+				report(m.linkedDoorID, apDst, frameDst);
+			}
+			// Commit both ends together before deriving the crossing, clip and
+			// inverse preview. The comparison always describes the OTHER path.
+			if (applied) {
+				std::swap(apSrc, frameSrc);
+				std::swap(apDst, frameDst);
+			}
+			const float live = applied ? frameYaw : markerYaw;
+			const float alternative = applied ? markerYaw : frameYaw;
+			if (trace) {
+				auto& probe = m.probe;
+				probe.door = m.sourceDoorID;
+				probe.paired = paired;
+				if (paired) {
+					probe.normal = { frameSrc.inward.x, frameSrc.inward.y };
+					probe.center = { frameSrc.center.x, frameSrc.center.y };
+					probe.oldCenter = { apSrc.center.x, apSrc.center.y };
+					probe.halfWidth = frameSrc.halfWidth;
+					probe.SetDelta(live, alternative, { apDst.center.x - frameDst.center.x, apDst.center.y - frameDst.center.y });
+				}
+			}
+			logger::info("[FramePair] door={:08X} linked={:08X} markers={} paired={} liveDeg={:.3f} proposedDeg={:.3f} "
+				"diffDeg={:.3f} applied={} markerDeg={:.3f} frameDeg={:.3f}",
+				m.sourceDoorID, m.linkedDoorID, markers, paired, degrees(live), degrees(alternative),
+				degrees(alternative - live), applied, degrees(markerYaw), degrees(frameYaw));
 		}
 
 		// Rotate in horizontal XY so that src inward maps onto dest inward!
@@ -1321,15 +1487,12 @@ namespace Portal::DoorGeometry
 		toLinked.rotate = MakeZRotation(-yawDelta);
 		toLinked.translate = apDst.center - (toLinked.rotate * apSrc.center);
 
-		m.sourceDoorID = a_sourceDoor->GetFormID();
-		m.linkedDoorID = a_linkedDoor->GetFormID();
 		m.aperture = apSrc;
 		m.linkedCenter = apDst.center;
 		m.linkedInward = apDst.inward;
 		m.yawDelta = yawDelta;
 		m.toLinked = toLinked;
 		m.previewToSource = toLinked.Invert();
-		const auto& cfg = Config::Get();
 		if (cfg.allowCityGates && cfg.whiterunGateGroundAlign &&
 		    CityGate::WhiterunMainGate(RemoteCellLite::HeldCityGate(), m.sourceDoorID, m.linkedDoorID)) {
 			// XTEL on each door describes the landing on the OTHER side.
@@ -1379,7 +1542,7 @@ namespace Portal::DoorGeometry
 			return false;
 		}
 		// F10: decide the open pose per leaf (vanilla end pose, or a computed full hinge swing).
-		BuildOpenPoses(tracks, mapping.aperture);
+		BuildOpenPoses(tracks, mapping.aperture, a_sourceDoor->GetFormID());
 
 		g_door.sourceDoorID = a_sourceDoor->GetFormID();
 		g_door.linkedDoorID = a_linkedDoor->GetFormID();
@@ -1433,6 +1596,7 @@ namespace Portal::DoorGeometry
 
 		PlayDoorSound(a_sourceDoor, true);
 		ApplyLeafFraction(0.0f);
+		LogSourceLeaf("start");
 		if (Config::Get().verboseLog) {
 			std::uint32_t forced = 0;
 			for (const auto& tr : g_door.tracks) {
@@ -1479,6 +1643,7 @@ namespace Portal::DoorGeometry
 			ApplyLeafFraction(g_door.fraction);
 			if (g_door.fraction >= 1.0f) {
 				g_door.phase = SessionState::Phase::kOpen;
+				LogSourceLeaf("open");
 			}
 			return true;
 		}
@@ -1643,6 +1808,42 @@ namespace Portal::DoorGeometry
 			logger::info("[DoorGeo] Reasserted SetAppCulled(true) on {} linked door object(s) (door 0x{:08X})",
 				reHidden, g_pendingLinked.linkedDoorID);
 		}
+	}
+
+	void ObserveInnExit(RE::TESObjectREFR* door, const char* event)
+	{
+		if (!door || door->GetFormID() != PreviewPhysics::Inn::exitDoor || door->IsDeleted()) return;
+		auto* root = door->Get3D(false);
+		auto* mgr = root ? FindControllerManager(root) : nullptr;
+		const auto* opening = mgr ? mgr->GetSequenceByName("Open") : nullptr;
+		const auto* closing = mgr ? mgr->GetSequenceByName("Close") : nullptr;
+		const auto state = [](const RE::NiControllerSequence* seq) {
+			return seq ? static_cast<int>(seq->state.get()) : -1;
+		};
+		const auto scaled = [](const RE::NiControllerSequence* seq) {
+			return seq && std::isfinite(seq->lastScaledTime) && seq->lastScaledTime > kInvalidSentinel ?
+				seq->lastScaledTime : std::numeric_limits<float>::quiet_NaN();
+		};
+		auto* host = AttachedWorldOfDoor(door->GetFormID());
+		const auto* expected = host ? host->referencedObject.get() : nullptr;
+		unsigned objects{}, active{}, inHost{};
+		if (root) WalkSubtree(root, [&](RE::NiAVObject* obj) {
+			auto* col = obj->collisionObject.get();
+			auto* bhk = col ? netimmerse_cast<RE::bhkNiCollisionObject*>(col) : nullptr;
+			if (!bhk) return;
+			++objects;
+			if (bhk->flags.any(RE::bhkNiCollisionObject::Flag::kActive)) ++active;
+			const auto* body = bhk->body ? static_cast<const RE::hkpWorldObject*>(bhk->body->referencedObject.get()) : nullptr;
+			if (body && expected && body->world == expected) ++inHost;
+		});
+		logger::info("[InnSequence] event={} door={:08X} native={} manager={} open={} openTime={} close={} closeTime={} pendingRef={} interaction={} "
+		             "model={} hidden={} collision={} objects={} active={} inHost={} deferred={}",
+			event, door->GetFormID(), root ? int(RE::BGSOpenCloseForm::GetOpenState(door)) : -1,
+			mgr ? int(mgr->flags.any(RE::NiTimeController::Flag::kActive)) : -1,
+			state(opening), scaled(opening), state(closing), scaled(closing),
+			door->extraList.HasType(RE::ExtraDataType::kOpenCloseActivateRef),
+			door->extraList.HasType(RE::ExtraDataType::kInteraction), root != nullptr, root && root->GetAppCulled(),
+			door->HasCollision(), objects, active, inHost, g_pendingLinked.linkedDoorID == door->GetFormID());
 	}
 
 	void TickPendingLinkedRestore(RE::PlayerCharacter* a_player, float a_dtSec)

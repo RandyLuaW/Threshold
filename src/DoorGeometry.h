@@ -1,5 +1,6 @@
 #pragma once
 
+#include "FrameClip.h"
 #include <RE/Skyrim.h>
 
 #include <cstdint>
@@ -35,6 +36,7 @@ namespace Portal::DoorGeometry
 
 	struct DoorPairMapping
 	{
+		FrameClip::Alternative probe{};
 		RE::FormID      sourceDoorID = 0;
 		RE::FormID      linkedDoorID = 0;
 		RE::NiTransform toLinked{};
@@ -74,6 +76,7 @@ namespace Portal::DoorGeometry
 
 	void TickPendingLinkedRestore(RE::PlayerCharacter* a_player, float a_dtSec);
 	void ClearPendingLinkedRestore();
+	void ObserveInnExit(RE::TESObjectREFR* door, const char* event);
 
 	[[nodiscard]] bool                    IsOpenOrOpening() noexcept;
 	[[nodiscard]] bool                    IsClosing() noexcept;

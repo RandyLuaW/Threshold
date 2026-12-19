@@ -23,7 +23,7 @@
 
 No `.esp`, `.esm`, or `.esl` plugin is added, no game records are edited, and nothing is written into your save file. If a destination is not ready yet or a door is ineligible, Threshold yields cleanly to LoadingFlow's normal transition path.
 
-> **Public Release (`1.0.0` — R56 Stable Baseline):** Built on the verified Skyrim SE 1.5.97 core pipeline (rewritten doorway clipping, `DIAL_NAT.esp` exterior weather preview matching, Open Shaders `2.27.0.0` exterior feature-buffer support) with R56 stability safeguards: exterior preview physics isolation (`bStepExteriorHavok=0`), 96-slot interior NPC doorway visibility re-checks, Bannered Mare safe host exit (`bBanneredMareHostExit=1`) and front-door animation manager preservation (`bKeepInnDoorManager=1`), AssetDoctor Arcadia's Cauldron routing guard (`bSkipArcadiaWithAssetDoctor=1`), and all `0.0.4` AE `1.6.1130+` and D3D11 vtable fixes. **AE 1.6.x and AE 1.7.x support remains experimental and has NOT been verified in game** (derived from static binary, PDB, and Address Library analysis). Back up your saves before installing.
+> **Public Release (`1.0.1`):** Builds on `1.0.0` (verified Skyrim SE 1.5.97 core pipeline, `DIAL_NAT.esp` exterior weather preview matching, Open Shaders `2.27.0.0` exterior feature-buffer support, exterior preview physics isolation, 96-slot interior NPC doorway re-checks, AssetDoctor guard, and all AE `1.6.1130+` / D3D11 vtable fixes) and adds upright single-door hinge handling, Riverwood Trader doorway alignment (`bRiverwoodFrame=1`), Bannered Mare front-door interior preview stepping (`bStepInnFrontPreview=1`) and interior-side reopen stability (`bKeepInnExitManager=1`), and automatic host fallback for vertical/ladder/trapdoor doors (`bSkipVerticalDoors=1`). **AE 1.6.x and AE 1.7.x support remains experimental and has NOT been verified in game** (derived from static binary, PDB, and Address Library analysis). Back up your saves before installing.
 
 ---
 
@@ -44,7 +44,7 @@ No `.esp`, `.esm`, or `.esl` plugin is added, no game records are edited, and no
 Read these boundaries before installing:
 
 - **It is not a zero-cost open-world conversion.** Skyrim still separates interiors, Tamriel, and the five walled cities into discrete cells and worldspaces. Preloading moves work earlier in time, and keeping another cell loaded and rendered alongside your current cell objectively adds frame-time overhead (a slight performance drop while preloading or holding a live doorway open). If you sprint up to a cold door and activate it immediately before preloading finishes, Threshold yields to LoadingFlow's normal transition.
-- **It does not support Skyrim VR.** Release `1.0.0` ships two runtime builds inside one FOMOD archive: **SE 1.5.97 + AE 1.6.x** (`Address Library` format 1 & 2) and **AE 1.7.x** (`Address Library` format 5, experimental). **AE 1.6.x and AE 1.7.x have NOT been verified in game.**
+- **It does not support Skyrim VR.** Release `1.0.1` ships two runtime builds inside one FOMOD archive: **SE 1.5.97 + AE 1.6.x** (`Address Library` format 1 & 2) and **AE 1.7.x** (`Address Library` format 5, experimental). **AE 1.6.x and AE 1.7.x have NOT been verified in game.**
 - **It does not bundle LoadingFlow or SKSE Menu Framework 3.** Both are separate mods. Threshold stays safely dormant if `LoadingFlow.dll` (`1.4.0+`, Companion API v1) is missing.
 - **It does not handle every teleport in the game.** Scripted `MoveTo` activators, trigger volumes, locked doors, and non-reciprocal or excluded transitions are left untouched for the engine / LoadingFlow.
 
@@ -67,12 +67,12 @@ No `.esp` / `.esm` / `.esl` file is used, so load order is unaffected.
 ## Quick Start
 
 1. Install **LoadingFlow 1.4.0+** (matching your game runtime) and verify it loads normally.
-2. Remove any older `Threshold` installation before upgrading, then install the **Threshold 1.0.0** FOMOD archive with Mod Organizer 2 or Vortex:
+2. Remove any older `Threshold` installation before upgrading, then install the **Threshold 1.0.1** FOMOD archive with Mod Organizer 2 or Vortex:
    - Choose **Skyrim SE 1.5.97 and AE 1.6.x** unless you are on **AE 1.7.x**.
    - English is built in; optionally tick **Simplified Chinese** to include `SKSE/Plugins/Threshold_Lang.ini`.
 3. Launch the game through SKSE64.
 4. Open `Documents/My Games/Skyrim Special Edition/SKSE/Threshold.log` and confirm you see:
-   - `Threshold v1.0.0 initializing` on the first line, and
+   - `Threshold v1.0.1 initializing` on the first line, and
    - `[Bridge] Bound LoadingFlow.dll Companion API v1` and `[Init] Threshold M2 active` after data load.
 5. *(Optional)* Open **Threshold → Settings** in SKSE Menu Framework 3 to inspect connection status or adjust distances, routes, and door opening speed. Changes apply when you move away from active doors; advanced INI flags (including `bEnabled`) require a game restart.
 
@@ -110,7 +110,7 @@ No `.esp` / `.esm` / `.esl` file is used, so load order is unaffected.
 
 ## Building from Source
 
-See [docs/BUILDING.md](./docs/BUILDING.md) for Visual Studio 2022 (MSVC + MASM `ml64.exe`) + CMake/Ninja dual-runtime build steps (`SE 1.5.97 + AE 1.6.x` and `AE 1.7.x`) and offline verification tests (`MotionReadbackTest`, `PortalMenuTest`, and `ThresholdRenderTest`).
+See [docs/BUILDING.md](./docs/BUILDING.md) for Visual Studio 2022 (MSVC + MASM `ml64.exe`) + CMake/Ninja dual-runtime build steps (`SE 1.5.97 + AE 1.6.x` and `AE 1.7.x`) and offline verification tests (`FrameClipTest`, `DoorSwingTest`, `MotionReadbackTest`, `PortalMenuTest`, and `ThresholdRenderTest`).
 
 ---
 

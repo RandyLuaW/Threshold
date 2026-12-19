@@ -844,6 +844,11 @@ void TestActorFrames()
 		CHECK(!Inn::KeepManager(false, Inn::front, 0x16072, 0x252C7, 2, 2, 1, 1));
 		CHECK(!Inn::KeepManager(true, 0x2CC62, 0x16072, 0x252C7, 2, 2, 1, 1));
 		CHECK(!Inn::KeepManager(true, 0x16072, Inn::front, 0x252C7, 2, 2, 1, 1));
+		CHECK(Inn::KeepManager(false, 0x16072, Inn::front, 0x252C7, 2, 2, 1, 1, true));
+		CHECK(!Inn::KeepManager(false, Inn::front, 0x16072, 0x252C7, 2, 2, 1, 1, true));
+		CHECK(!Inn::KeepManager(true, 0x16072, Inn::front, 0x252C7, 2, 3, 1, 1, true));
+		CHECK(!Inn::KeepManager(true, 0x16072, 0x2CC62, 0x252C7, 2, 2, 1, 1, true));
+		CHECK(!Inn::KeepManager(true, 0x16072, Inn::front, 0x252C6, 2, 2, 1, 1, true));
 		CHECK(!Inn::KeepManager(true, Inn::front, 0x16071, 0x252C7, 2, 2, 1, 1));
 		CHECK(!Inn::KeepManager(true, Inn::front, 0x16072, 0x252C6, 2, 2, 1, 1));
 		CHECK(!Inn::KeepManager(true, Inn::front, 0x16072, 0x252C7, 1, 2, 1, 1));

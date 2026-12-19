@@ -52,16 +52,20 @@ Optional flag:
 
 ## Offline Verification Tests
 
-Three standalone verification targets are defined with `EXCLUDE_FROM_ALL` and are never shipped in the mod archive:
+Five standalone verification targets are defined with `EXCLUDE_FROM_ALL` and are never shipped in the mod archive:
 
 ```bat
-cmake --build build --config Release --target MotionReadbackTest PortalMenuTest ThresholdRenderTest
+cmake --build build --config Release --target FrameClipTest DoorSwingTest MotionReadbackTest PortalMenuTest ThresholdRenderTest
 
+build\Release\FrameClipTest.exe
+build\Release\DoorSwingTest.exe
 build\Release\MotionReadbackTest.exe
 build\Release\PortalMenuTest.exe Threshold.ini i18n\zh-CN\Threshold_Lang.ini
 build\Release\ThresholdRenderTest.exe "<optional-shader-cache-dir>" src\NativeRenderLite.cpp
 ```
 
+- `FrameClipTest` validates doorway axis/frame clipping selection and inn preview stepping helpers.
+- `DoorSwingTest` validates upright single-door hinge swing behavior.
 - `MotionReadbackTest` validates the D3D11 motion-vector staging readback, sampling window state machine, weather policy, and routing logic across WARP and hardware devices.
 - `PortalMenuTest` validates INI parsing, atomic save/backup (`Threshold.ini.bak`), conflict detection, draft clamping, and language-file loading. (Creates its temporary scratch folder next to the test executable.)
 - `ThresholdRenderTest` validates the `DoorClip` geometry shader clipping pipeline, `SkyPass` state restoration, `LightBudget` spreading, `CellRetention.asm` x64 ABI forwarding, and `FeatureData` Open Shaders `2.27` layout invariants.

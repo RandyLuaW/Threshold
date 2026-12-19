@@ -90,13 +90,47 @@ namespace Portal::Menu
 		Config::Load();
 		const auto active = Config::Get();
 		Check(active.dialWeatherPreview && !active.traceDoorWeather, "weather preview without tracing");
+		Check(active.riverwoodFrame && !active.innGrounding && !active.traceInnGrounding &&
+		      active.stepInnFrontPreview && active.fullRoomPhysics, "release step options without manual positioning or grounding trace");
+		Check(!active.stepInnStreetPreview && active.keepInnExitManager &&
+		      !active.traceInnDoor && active.skipVerticalDoors, "release street preview off, exit manager and vertical door fallback on, trace off");
+		{
+			Config::Settings oldIni{};
+			std::istringstream noKeys("[General]\nbEnabled=1\n");
+			Check(Config::Parse(noKeys, oldIni) && !oldIni.riverwoodFrame && !oldIni.innGrounding && !oldIni.traceInnGrounding &&
+			      !oldIni.stepInnFrontPreview && !oldIni.fullRoomPhysics && !oldIni.stepInnStreetPreview &&
+			      !oldIni.keepInnExitManager && !oldIni.traceInnDoor && !oldIni.skipVerticalDoors, "legacy ini opts out");
+			Config::Settings split{};
+			Config::Settings both{};
+			std::istringstream dual("[General]\nbInnGrounding=1\n[PreAttach]\nbStepInnFrontPreview=1\nbFullRoomPhysics=1\n");
+			Check(Config::Parse(dual, both) && !both.innGrounding && both.stepInnFrontPreview &&
+			      !both.traceInnGrounding && both.fullRoomPhysics, "no actor writes when room stepping, trace independent");
+			Config::Settings invalid{};
+			std::istringstream bad("[PreAttach]\nbFullRoomPhysics=1\nbStepInnFrontPreview=invalid\n");
+			Check(Config::Parse(bad, invalid) && !invalid.stepInnFrontPreview && !invalid.fullRoomPhysics, "no orphan override");
+			Config::Settings invalidNew{};
+			std::istringstream badNew("[PreAttach]\nbStepInnStreetPreview=invalid\nbKeepInnExitManager=maybe\nbTraceInnDoor=2\nbSkipVerticalDoors=nope\n");
+			Check(Config::Parse(badNew, invalidNew) && !invalidNew.stepInnStreetPreview && !invalidNew.keepInnExitManager &&
+			      !invalidNew.traceInnDoor && !invalidNew.skipVerticalDoors, "invalid door-policy keys fail closed");
+			Config::Settings streetOnly{};
+			std::istringstream streetDual("[General]\nbInnGrounding=1\n[PreAttach]\nbBanneredMareHostExit=0\nbStepInnStreetPreview=1\nbFullRoomPhysics=1\n");
+			Check(Config::Parse(streetDual, streetOnly) && streetOnly.stepInnStreetPreview && !streetOnly.innGrounding &&
+			      !streetOnly.stepInnFrontPreview && !streetOnly.fullRoomPhysics, "street stepping disables manual grounding without enabling full room physics");
+			Config::Settings hostExitStreet{};
+			std::istringstream blockedStreet("[General]\nbInnGrounding=1\n[PreAttach]\nbBanneredMareHostExit=1\nbStepInnStreetPreview=1\n");
+			Check(Config::Parse(blockedStreet, hostExitStreet) && hostExitStreet.banneredMareHostExit &&
+			      !hostExitStreet.stepInnStreetPreview && hostExitStreet.innGrounding, "host exit disables street stepping");
+			std::istringstream partial("[General]\nbTraceFrameClip=0\nbRiverwoodFrame=1\nbInnGrounding=invalid\nbTraceInnGrounding=1\n");
+			Check(Config::Parse(partial, split) && split.riverwoodFrame && !split.traceFrameClip && !split.innGrounding && split.traceInnGrounding, "independent diagnostics and fail closed");
+		}
+		Check(!active.traceFrameClip, "frame comparison disabled in release INI");
 		Check(active.banneredMareHostExit && active.keepInnDoorManager && active.skipArcadiaWithAssetDoctor &&
-			!active.requestedExteriorStep && !active.stepExteriorHavok, "packaged Whiterun safety settings");
+			!active.requestedExteriorStep && !active.stepExteriorHavok, "packaged Whiterun safety settings and legacy global exterior step off");
 		{
 			Config::Settings defaults{}, old{};
 			std::istringstream missing("[PreAttach]\nbIntentPreAttach=1\n");
-			Check(Config::Parse(missing, defaults) && defaults.banneredMareHostExit && !defaults.keepInnDoorManager &&
-				defaults.skipArcadiaWithAssetDoctor, "missing manager setting preserves normal freeze");
+			Check(Config::Parse(missing, defaults) && !defaults.traceFrameClip && defaults.banneredMareHostExit && !defaults.keepInnDoorManager &&
+				defaults.skipArcadiaWithAssetDoctor, "missing keys keep host exit and preserve normal freeze");
 			std::istringstream overrides("[PreAttach]\nbKeepInnDoorManager=0\nbBanneredMareHostExit=0\n"
 				"bSkipArcadiaWithAssetDoctor=0\n[PortalM2]\nbStepExteriorHavok=1\n");
 			old.keepInnDoorManager = true;
@@ -206,7 +240,11 @@ namespace Portal::Menu
 		queued();
 		Check(Update(idle) && !state.Dirty() && Config::Get().gpuMotionProbe, "reload");
 		Check(Config::Get().openShaders227 && Config::Get().dialWeatherPreview && !Config::Get().traceDoorWeather, "menu reload preserves weather and lighting");
-		Check(Config::Get().banneredMareHostExit && Config::Get().keepInnDoorManager &&
+		Check(Config::Get().riverwoodFrame && !Config::Get().innGrounding && !Config::Get().traceInnGrounding &&
+		      Config::Get().stepInnFrontPreview && Config::Get().fullRoomPhysics, "menu preserves advanced options");
+		Check(!Config::Get().stepInnStreetPreview && Config::Get().keepInnExitManager &&
+		      !Config::Get().traceInnDoor && Config::Get().skipVerticalDoors, "menu save and reload preserve door-policy keys");
+		Check(!Config::Get().traceFrameClip && Config::Get().banneredMareHostExit && Config::Get().keepInnDoorManager &&
 			Config::Get().skipArcadiaWithAssetDoctor && !Config::Get().traceInteriorActors &&
 			Config::Get().interiorActorPreviewCull && Config::Get().interiorActorAperture,
 			"save and reload preserve routing and visibility with tracing off");

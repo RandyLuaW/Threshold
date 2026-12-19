@@ -1718,6 +1718,90 @@ namespace Portal::NativeRenderLite
 		// Only the setup thread may attribute an existing Draw* call to this pass.
 		thread_local GatePreview::Ticket g_previewDraw{};
 
+		// Only the world-render thread reads this snapshot after taking g_stateLock.
+		// No scene object or renderer context survives the view.
+		FrameClip::Alternative g_frameProbe{};
+		struct ViewProbe
+		{
+			FrameClip::Alternative frame{};
+			FrameClip::Counts total{};
+			FrameClip::Pass pass{};
+			std::uint32_t generation{};
+			bool active{}, sample{}, built{};
+			WorldPlane planes[5]{};
+			std::chrono::steady_clock::time_point start{};
+
+			void Report()
+			{
+				const auto& t = total;
+				if (!t.views) return;
+				logger::info("[FrameClip] door={:08X} gen={} views={} worldUs={} draws={} planned={} bound={} failed={} "
+					"empty={} depth={} edge={} host={} other={} sampleDraws={} wasEmpty={} removed={} added={}",
+					frame.door, generation, t.views, t.worldUs, t.draws, t.planned, t.bound, t.failed, t.empty,
+					t.depth, t.edge, t.host, t.other, t.sampled, t.wasEmpty, t.removed, t.added);
+				total = {};
+			}
+
+			void Begin(const FrameClip::Alternative& snapshot, std::uint32_t id)
+			{
+				if (id != generation || snapshot.door != frame.door) {
+					Report();
+					generation = id;
+					frame = snapshot;
+				}
+				active = frame.door != 0;
+				if (!active) return;
+				pass = {};
+				sample = frame.paired && total.views % 8 == 0;
+				built = false;
+				start = std::chrono::steady_clock::now();
+			}
+
+			void Finish()
+			{
+				if (!active) return;
+				active = false;
+				total.worldUs += std::chrono::duration_cast<std::chrono::microseconds>(
+					std::chrono::steady_clock::now() - start).count();
+				if (++total.views == 32) Report();
+			}
+
+			void Observe(const DoorwayMaskSpec& live, const RE::NiBound& sphere, bool merged,
+				bool clear, bool within, bool depthOutside)
+			{
+				if (!active || live.weatherView != generation) return;
+				if (merged && clear) pass.cause = depthOutside ? FrameClip::Cause::RemoteDepth : FrameClip::Cause::RemoteEdge;
+				if (!merged && within) pass.cause = FrameClip::Cause::HostInside;
+				if (!sample) return;
+				if (!built) {
+					auto alternate = live;
+					alternate.inward = { frame.normal.x, frame.normal.y, 0 };
+					alternate.right = { frame.normal.y, -frame.normal.x, 0 };
+					alternate.center.x = frame.center.x;
+					alternate.center.y = frame.center.y;
+					alternate.halfWidth = frame.halfWidth;
+					built = BuildDoorwayPlanes(alternate, CurrentPosAdjust(), planes);
+					if (!built) return;
+				}
+				auto shifted = sphere;
+				if (merged) {
+					const auto p = frame.MergedPoint({ sphere.center.x, sphere.center.y });
+					shifted.center.x = p.x;
+					shifted.center.y = p.y;
+				}
+				bool outside = false, inside = true;
+				for (const auto& plane : planes) {
+					const auto side = SideOf(plane.plane, shifted);
+					outside |= side == Side::kOutside;
+					inside &= side == Side::kInside;
+				}
+				pass.compared = true;
+				pass.proposedEmpty = merged ? outside : inside;
+			}
+		};
+
+		thread_local ViewProbe g_viewProbe{};
+
 		void PlanMerged(const RE::BSRenderPass* a_pass, bool distant)
 		{
 			std::optional<DoorwayMaskSpec> door;
@@ -1773,6 +1857,7 @@ namespace Portal::NativeRenderLite
 				clear |= (sides[i] == Side::kOutside);
 				within &= (sides[i] == Side::kInside);
 			}
+			if (g_viewProbe.active) g_viewProbe.Observe(*door, bound, mergedSpace, clear, within, sides[0] == Side::kOutside);
 
 			if (GatePreview::trace.Active()) {
 				using namespace GatePreview;
@@ -2400,6 +2485,7 @@ namespace Portal::NativeRenderLite
 		{
 			const auto orig = Originals(a_ctx).drawIndexed;
 			if (!g_dropDraws && orig) {
+				if (g_viewProbe.active) g_viewProbe.pass.Issue(g_viewProbe.total);
 				if (g_previewDraw) {
 					GatePreview::trace.Mark(g_previewDraw, GatePreview::Issued);
 					InteriorActors::frames.Mark(g_previewDraw, GatePreview::Issued);
@@ -2412,6 +2498,7 @@ namespace Portal::NativeRenderLite
 		{
 			const auto orig = Originals(a_ctx).draw;
 			if (!g_dropDraws && orig) {
+				if (g_viewProbe.active) g_viewProbe.pass.Issue(g_viewProbe.total);
 				if (g_previewDraw) {
 					GatePreview::trace.Mark(g_previewDraw, GatePreview::Issued);
 					InteriorActors::frames.Mark(g_previewDraw, GatePreview::Issued);
@@ -2424,6 +2511,7 @@ namespace Portal::NativeRenderLite
 		{
 			const auto orig = Originals(a_ctx).drawIndexedInstanced;
 			if (!g_dropDraws && orig) {
+				if (g_viewProbe.active) g_viewProbe.pass.Issue(g_viewProbe.total);
 				if (g_previewDraw) {
 					GatePreview::trace.Mark(g_previewDraw, GatePreview::Issued);
 					InteriorActors::frames.Mark(g_previewDraw, GatePreview::Issued);
@@ -2436,6 +2524,7 @@ namespace Portal::NativeRenderLite
 		{
 			const auto orig = Originals(a_ctx).drawInstanced;
 			if (!g_dropDraws && orig) {
+				if (g_viewProbe.active) g_viewProbe.pass.Issue(g_viewProbe.total);
 				if (g_previewDraw) {
 					GatePreview::trace.Mark(g_previewDraw, GatePreview::Issued);
 					InteriorActors::frames.Mark(g_previewDraw, GatePreview::Issued);
@@ -3341,6 +3430,7 @@ namespace Portal::NativeRenderLite
 		void UnbindPass()
 		{
 			g_previewDraw = {};
+			if (g_viewProbe.active) g_viewProbe.pass = {};
 			g_dropDraws = false;
 			if (std::exchange(g_bound.cut, false)) {
 				if (auto* ctx = DrawingContext()) {
@@ -4211,9 +4301,11 @@ namespace Portal::NativeRenderLite
 				CaptureOutdoorsSnapshot();
 
 				std::optional<DoorwayMaskSpec> door;
+				FrameClip::Alternative frame{};
 				{
 					std::scoped_lock lock(g_stateLock);
 					door = g_door;
+					frame = g_frameProbe;
 				}
 				if (door && door->isExterior) {
 					RefreshMergedExteriorFrame(*door);
@@ -4222,7 +4314,10 @@ namespace Portal::NativeRenderLite
 				}
 
 				const auto worldKey = InteriorActors::frames.BeginWorld();
+				const bool traceView = !a_menuOpen && !g_viewProbe.active;
+				if (traceView) g_viewProbe.Begin(frame, door ? door->weatherView : 0);
 				func(a_menuOpen);
+				if (traceView) g_viewProbe.Finish();
 				InteriorActors::frames.EndWorld(worldKey);
 				g_probeViewportBudget = 0;
 				UnbindPass();
@@ -4291,6 +4386,9 @@ namespace Portal::NativeRenderLite
 
 				if (g_job.active) {
 					BindPass(a_pass, kShaderDirNames[Shader]);
+					if (g_viewProbe.active) {
+						g_viewProbe.pass.Bound(g_viewProbe.total, g_job.skip, g_bound.cut && !g_dropDraws);
+					}
 				}
 				if (distant && !g_bound.cut && !g_dropDraws) {
 					g_dropDraws = true;
@@ -4532,11 +4630,12 @@ namespace Portal::NativeRenderLite
 		return InteriorActors::ApertureOverlap(limits, bound.radius);
 	}
 
-	void SetDoor(const DoorwayMaskSpec& a_spec)
+	void SetDoor(const DoorwayMaskSpec& a_spec, const FrameClip::Alternative& probe)
 	{
 		{
 			std::scoped_lock lock(g_stateLock);
 			g_door = a_spec;
+			g_frameProbe = probe;
 			GateDistance::SetMask(a_spec.mergedRoot, g_door->distantRoot, g_door->distantPoint, g_door->distantNormal);
 		}
 		// F5: a health verdict belongs to one doorway, not to the whole session.
@@ -4552,6 +4651,7 @@ namespace Portal::NativeRenderLite
 		{
 			std::scoped_lock lock(g_stateLock);
 			g_door.reset();
+			g_frameProbe = {};
 		}
 		g_invalidateDoorCache.store(true, std::memory_order_release);
 		ResetClipHealthWindow();

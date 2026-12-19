@@ -49,6 +49,16 @@ namespace Portal::Config
 		bool  resetSMP = true;
 		bool  shieldWithLoadingFlow = false;
 		bool  verboseLog = false;
+		bool  traceFrameClip = false;
+		bool  riverwoodFrame = false;
+		bool  innGrounding = false;
+		bool  stepInnFrontPreview = false;
+		bool  fullRoomPhysics = false;
+		bool  stepInnStreetPreview = false;
+		bool  keepInnExitManager = false;
+		bool  traceInnDoor = false;
+		bool  skipVerticalDoors = false;
+		bool  traceInnGrounding = false;
 		bool  traceInteriorActors = false;
 		bool  gpuMotionProbe = false;
 		bool  openShaders227 = false;

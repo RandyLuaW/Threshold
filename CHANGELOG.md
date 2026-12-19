@@ -2,6 +2,24 @@
 
 All notable changes to **Threshold** are documented in this file.
 
+## [1.0.1] — 2026-12-19
+
+Maintenance and doorway-handling update built on `1.0.0` (SE `1.5.97` verified on individual updated paths; AE `1.6.x` / `1.7.x` remain experimental and unverified in game), packaged inside a single multi-runtime FOMOD installer.
+
+- **Automatic host fallback for vertical doors (`VerticalDoor.h`, `Scanner.cpp`, `bSkipVerticalDoors=1`):**
+  - Routes two-way vertical transitions (ladders, trapdoors, ceiling hatches, wells, lifts, and ship-anchor passages) cleanly back to LoadingFlow during preload, re-check, switch-buffer, and activation instead of attempting a horizontal live doorway preview, preventing stuck vertical exits. Verified against Skyrim's base 861 reciprocal `XTEL` door pairs (74 vertical pairs routed to host, 787 preserved) and in-game on SE `1.5.97`.
+- **Upright single-door hinge & frame alignment (`DoorSwing.h`, `FrameClip.h`, `DoorGeometry.{h,cpp}`, `NativeRenderLite.{h,cpp}`):**
+  - Preserves the animated hinge behavior on upright single doors and improves doorway model/marker axis comparison and clipping visibility.
+  - Added `bRiverwoodFrame=1` (SE `1.5.97` only) to use measured closed-door axes on both sides of the Riverwood Trader doorway, including walk-through.
+- **Bannered Mare front-door interior preview stepping (`PreviewPhysics.h`, `RemoteCellLite.cpp`, `bStepInnFrontPreview=1`, `bFullRoomPhysics=1`):**
+  - While standing on the street with the Bannered Mare front door fully open (SE `1.5.97` only), steps the detached interior Havok world for up to 25 seconds per opening so interior NPCs remain grounded and walk normally when viewed or crossed into from outside.
+- **Bannered Mare interior-side reopen stability (`PreviewPhysics.h`, `DoorGeometry.cpp`, `bKeepInnExitManager=1`):**
+  - Extends `NiControllerManager` preservation to the matching interior-side Bannered Mare front door (`00016072 -> 0001A6F4`, base `000252C7`) while keeping its leaf writer frozen, so returning inside and reopening the door responds cleanly.
+- **Safe release defaults & quiet diagnostics (`Threshold.ini`, `Config.{h,cpp}`):**
+  - Keeps `bBanneredMareHostExit=1` by default (exits from the Bannered Mare route through LoadingFlow for street-grounding safety) and keeps the experimental indoor-to-street stepping path (`bStepInnStreetPreview=0`) disabled by default, as street-side stepping remained inactive/unsettled in testing. Users who want to test live exits can set `bBanneredMareHostExit=0` manually.
+  - Ships all new diagnostic flags (`bTraceInnGrounding`, `bTraceFrameClip`, `bTraceInnDoor`) and legacy manual grounding (`bInnGrounding`) off by default, and logs active doorway policy under `[DoorPolicy]`.
+- **Verification note:** Individual SE `1.5.97` improvements (upright single-door hinge/guardhouse frame, Riverwood Trader bidirectional doorway axes, Bannered Mare street-to-interior preview stepping, interior-side reopen routing, and vertical door host fallback) were verified in game; all five offline test suites (`FrameClipTest`, `DoorSwingTest`, `MotionReadbackTest`, `PortalMenuTest`, `ThresholdRenderTest`) pass on `1.0.1`. Full combined `1.0.1` regression and AE `1.6.x` / `1.7.x` builds remain unverified in game.
+
 ## [1.0.0] — 2026-12-18
 
 Stable baseline release (`R56` baseline merged with all multi-runtime AE `1.6.x` / `1.7.x` adaptations and `0.0.4` hotfixes) inside a single multi-runtime FOMOD installer.

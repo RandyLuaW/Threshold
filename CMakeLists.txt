@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
 
 project(Threshold
-    VERSION 1.0.0
+    VERSION 1.0.1
     LANGUAGES CXX ASM_MASM
 )
 
@@ -31,6 +31,8 @@ add_library(${PROJECT_NAME} SHARED
     src/PortalMenu.h
     src/PortalMenu.cpp
     src/DoorGeometry.h
+    src/DoorSwing.h
+    src/FrameClip.h
     src/DoorGeometry.cpp
     src/Hooks.h
     src/Hooks.cpp
@@ -68,6 +70,7 @@ add_library(${PROJECT_NAME} SHARED
     src/GatePreview.h
     src/InteriorActors.h
     src/PreviewPhysics.h
+    src/VerticalDoor.h
     src/GateVisibility.h
     src/GateDistance.h
     src/GateDistance.cpp
@@ -81,7 +84,7 @@ target_include_directories(${PROJECT_NAME} PRIVATE
 )
 
 target_compile_definitions(${PROJECT_NAME} PRIVATE
-    THRESHOLD_VERSION_STR="1.0.0"
+    THRESHOLD_VERSION_STR="1.0.1"
     WIN32_LEAN_AND_MEAN
     NOMINMAX
 )
@@ -127,6 +130,14 @@ target_link_libraries(PortalMenuTest PRIVATE spdlog::spdlog)
 if (MSVC)
     target_compile_options(PortalMenuTest PRIVATE /utf-8 /W4 /permissive-)
 endif ()
+
+add_executable(FrameClipTest EXCLUDE_FROM_ALL tests/FrameClipTest.cpp)
+target_include_directories(FrameClipTest PRIVATE src)
+target_compile_options(FrameClipTest PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/utf-8;/W4;/permissive->")
+
+add_executable(DoorSwingTest EXCLUDE_FROM_ALL tests/DoorSwingTest.cpp)
+target_include_directories(DoorSwingTest PRIVATE src)
+target_compile_options(DoorSwingTest PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/utf-8;/W4;/permissive->")
 
 add_executable(ThresholdRenderTest EXCLUDE_FROM_ALL tests/ThresholdRenderTest.cpp src/DoorClip.cpp $<TARGET_OBJECTS:CellRetention>)
 target_include_directories(ThresholdRenderTest PRIVATE src)

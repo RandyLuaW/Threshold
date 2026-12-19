@@ -113,6 +113,14 @@ namespace Portal::Config
 			if (section == "general") {
 				if (key == "benabled") {
 					out.enabled = ParseBool(val, out.enabled);
+				} else if (key == "briverwoodframe") {
+					out.riverwoodFrame = ParseBool(val, false);
+				} else if (key == "binngrounding") {
+					out.innGrounding = ParseBool(val, false);
+				} else if (key == "btraceinngrounding") {
+					out.traceInnGrounding = ParseBool(val, false);
+				} else if (key == "btraceframeclip") {
+					out.traceFrameClip = ParseBool(val, out.traceFrameClip);
 				} else if (key == "bverboselog") {
 					out.verboseLog = ParseBool(val, out.verboseLog);
 				} else if (key == "btraceinterioractors") {
@@ -141,6 +149,18 @@ namespace Portal::Config
 			} else if (section == "preattach") {
 				if (key == "bintentpreattach") {
 					out.intentPreAttach = ParseBool(val, out.intentPreAttach);
+				} else if (key == "bstepinnfrontpreview") {
+					out.stepInnFrontPreview = ParseBool(val, false);
+				} else if (key == "bfullroomphysics") {
+					out.fullRoomPhysics = ParseBool(val, false);
+				} else if (key == "bstepinnstreetpreview") {
+					out.stepInnStreetPreview = ParseBool(val, false);
+				} else if (key == "bkeepinnexitmanager") {
+					out.keepInnExitManager = ParseBool(val, false);
+				} else if (key == "btraceinndoor") {
+					out.traceInnDoor = ParseBool(val, false);
+				} else if (key == "bskipverticaldoors") {
+					out.skipVerticalDoors = ParseBool(val, false);
 				} else if (key == "bbanneredmarehostexit") {
 					out.banneredMareHostExit = ParseBool(val, out.banneredMareHostExit);
 				} else if (key == "bkeepinndoormanager") {
@@ -259,6 +279,9 @@ namespace Portal::Config
 			}
 		}
 
+		out.fullRoomPhysics = out.fullRoomPhysics && out.stepInnFrontPreview;
+		out.stepInnStreetPreview = out.stepInnStreetPreview && !out.banneredMareHostExit;
+		if (out.stepInnFrontPreview || out.stepInnStreetPreview) out.innGrounding = false;
 		out.requestedDetach = out.detachDistance;
 		out.requestedExteriorDetach = out.exteriorDetachDistance;
 		if (out.detachDistance < out.preAttachDistance + 80.0f) {
@@ -301,8 +324,14 @@ namespace Portal::Config
 			return;
 		}
 		Publish(cfg);
-		logger::info("[ExteriorSafety] policy promote=false step={} legacyStep={} hostExit={} keepManager={} skipShop={}",
-			cfg.stepExteriorHavok, cfg.requestedExteriorStep, cfg.banneredMareHostExit, cfg.keepInnDoorManager, cfg.skipArcadiaWithAssetDoctor);
+		logger::info("[InnStep] requested={} fullRoom={} hostExit={} innStreet={}",
+			cfg.stepInnFrontPreview, cfg.fullRoomPhysics, cfg.banneredMareHostExit, cfg.stepInnStreetPreview);
+		logger::info("[DoorPolicy] riverwoodFrame={} traceFrame={} innGrounding={} traceGround={} keepExitManager={} traceDoor={} skipVertical={}",
+			cfg.riverwoodFrame, cfg.traceFrameClip, cfg.innGrounding, cfg.traceInnGrounding,
+			cfg.keepInnExitManager, cfg.traceInnDoor, cfg.skipVerticalDoors);
+		logger::info("[ExteriorSafety] policy promote=false step={} legacyStep={} hostExit={} keepManager={} skipShop={} innStreet={}",
+			cfg.stepExteriorHavok, cfg.requestedExteriorStep, cfg.banneredMareHostExit, cfg.keepInnDoorManager, cfg.skipArcadiaWithAssetDoctor,
+			cfg.stepInnStreetPreview);
 		logger::info("[Config] loaded {} (enabled={} intent={} ext2int={} int2int={} int2ext={} live={} gates={} verbose={})",
 			iniPath.string(), cfg.enabled, cfg.intentPreAttach,
 			cfg.allowExteriorToInterior, cfg.allowInteriorToInterior, cfg.allowInteriorToExterior,
