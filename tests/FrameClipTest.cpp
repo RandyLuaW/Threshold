@@ -110,44 +110,6 @@ int main()
 	constexpr Space room{ false, true };
 	using Trial = Portal::PreviewPhysics::InnStep;
 	{
-		using Route = Trial::StreetRoute;
-		constexpr Route street{ true, false, false, 0x1605E, 0x1A26F, 0x1A276, 0x16072, 0x1A6F4, 0x252C7, 0x252C7, 9 };
-		Check(street.Matches(), "warm street, exact front exit");
-		for (auto field : { &Route::enabled, &Route::cold, &Route::gate }) {
-			auto other = street;
-			other.*field = !(other.*field);
-			Check(!other.Matches(), "disabled, cold or city gate");
-		}
-		for (auto field : { &Route::from, &Route::world, &Route::center, &Route::door, &Route::peer,
-		                   &Route::base, &Route::peerBase }) {
-			auto other = street;
-			++(other.*field);
-			Check(!other.Matches(), "wrong grid, side, reference or base");
-		}
-		auto partial = street;
-		partial.cells = 8;
-		Check(!partial.Matches(), "partial grid");
-		using Support = Trial::StreetSupport;
-		Support ok{}, bad{};
-		ok.Add(-32.f);
-		Check(!ok.Ready(), "one street hit is insufficient");
-		ok.Add(12.f);
-		Check(ok.Ready(), "two short floor hits at limits");
-		ok.Add(std::numeric_limits<float>::quiet_NaN());
-		Check(!ok.Ready(), "one missed floor invalidates the group");
-		bad.Add(-33.f);
-		bad.Add(13.f);
-		Check(bad.checked == 2 && !bad.supported && !bad.Ready(), "deep drop or high obstacle");
-		const auto miss = std::numeric_limits<float>::quiet_NaN();
-		Check(Support::AcrossEdge(miss, -6.f, 6.f) == 0.f, "paired contacts across a seam");
-		Check(!Support::InRange(Support::AcrossEdge(miss, -7.f, 6.f)) &&
-		      !Support::InRange(Support::AcrossEdge(miss, miss, 1.f)) &&
-		      !Support::InRange(Support::AcrossEdge(-34.f, 0.f, 0.f)), "edge needs both contacts and cannot mask a drop");
-		Check(Support::SafeHeight(100.f, 52.1f) && !Support::SafeHeight(100.f, 52.f) &&
-		      !Support::SafeHeight(std::numeric_limits<float>::infinity(), 0.f) &&
-		      !Support::SafeHeight(0.f, std::numeric_limits<float>::quiet_NaN()), "drop or invalid sample");
-	}
-	{
 		using namespace Portal::VerticalDoor;
 		const End wood{ 0x29CB0, "Architecture\\Farmhouse\\FarmhouseLDoor01.nif", 96, 15, 181 };
 		const End mare{ 0x252C7, "Architecture/WhiteRun/WRDragonDoor01.nif" };

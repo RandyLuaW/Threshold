@@ -304,7 +304,7 @@ namespace Portal::Scanner
 		{
 			// First call after DataLoaded. SKSE plugins stay loaded throughout the process.
 			static const bool doctor = ::GetModuleHandleW(L"AssetDoctor.dll") != nullptr;
-			return { cfg.banneredMareHostExit, cfg.skipArcadiaWithAssetDoctor, doctor };
+			return { cfg.skipArcadiaWithAssetDoctor, doctor };
 		}
 
 		[[nodiscard]] VerticalDoor::End ReadEnd(RE::TESObjectREFR* ref)
@@ -328,7 +328,7 @@ namespace Portal::Scanner
 				const auto peer = tp->teleportData->linkedDoor.get();
 				const auto a = ReadEnd(ref), b = ReadEnd(peer.get());
 				if (!VerticalDoor::Skip(true, a, b)) return false;
-				if (activation) {
+				if (activation && Config::Get().verboseLog) {
 					logger::info("[VerticalDoor] host door={:08X} peer={:08X} bases={:08X}/{:08X} models={} | {}",
 						id, peer ? peer->GetFormID() : 0u, a.base, b.base, a.model, b.model);
 					if (auto log = spdlog::default_logger()) log->flush();
@@ -442,10 +442,6 @@ namespace Portal::Scanner
 					return RE::BSContainer::ForEachResult::kContinue;
 				}
 				const auto test = LocalTest(cfg);
-				if (test.HostExit(hostCell->GetFormID(), toInterior)) {
-					LogSkippedDoor(a_ref->GetFormID(), "[StreetCheck] skip exterior from=0001605E", false);
-					return RE::BSContainer::ForEachResult::kContinue;
-				}
 				if (toInterior && test.SkipShop(fromInterior, ctx.destCellFormID)) {
 					LogSkippedDoor(a_ref->GetFormID(), "[StreetCheck] skip shop dest=000165B6 AssetDoctor", false);
 					return RE::BSContainer::ForEachResult::kContinue;
@@ -640,9 +636,11 @@ namespace Portal::Scanner
 
 			if (!g_loggedFirstTick) {
 				g_loggedFirstTick = true;
-				const auto test = LocalTest(cfg);
-				logger::info("[StreetCheck] hostExit={} skipShop={} assetDoctor={} trace={}",
-					test.hostExit, test.skipShop, test.assetDoctor, cfg.traceInteriorActors);
+				if (cfg.verboseLog) {
+					const auto test = LocalTest(cfg);
+					logger::info("[StreetCheck] skipShop={} assetDoctor={} trace={}",
+						test.skipShop, test.assetDoctor, cfg.traceInteriorActors);
+				}
 				auto* cell = a_player->GetParentCell();
 				const auto look = PlayerLookDirXY(a_player);
 				logger::info("[Scanner] First PlayerUpdate tick ok (cell=0x{:08X}, look=({:.2f},{:.2f}))",
@@ -886,8 +884,7 @@ namespace Portal::Scanner
 					// A fast recheck may still refer to a candidate from an earlier full scan.
 					const auto test = LocalTest(cfg);
 					const bool toInt = (verifyCtx.policyFlags & kLF_DoorFlag_DestIsInterior) != 0u;
-					if (test.HostExit(curCellID, toInt) || test.HostExit(curCellID, !best->isExterior) ||
-					    (toInt && test.SkipShop(fromInt, verifyCtx.destCellFormID)) ||
+					if ((toInt && test.SkipShop(fromInt, verifyCtx.destCellFormID)) ||
 					    (best->destCell && test.SkipShop(fromInt, best->destCell->GetFormID()))) {
 						ClearCandidate();
 						return;
@@ -1071,9 +1068,8 @@ namespace Portal::Scanner
 		const bool fromInterior = hostCell && hostCell->IsInteriorCell();
 		const bool toInterior = (a_ctx.policyFlags & kLF_DoorFlag_DestIsInterior) != 0u;
 		const auto test = LocalTest(cfg);
-		const bool hostExit = test.HostExit(hostCellID, toInterior);
 		const bool hostShop = toInterior && test.SkipShop(fromInterior, a_ctx.destCellFormID);
-		const bool allowIntToExt = fromInterior && !toInterior && !hostExit && cfg.allowInteriorToExterior &&
+		const bool allowIntToExt = fromInterior && !toInterior && cfg.allowInteriorToExterior &&
 		                           RemoteCellLite::ExteriorSupported() &&
 		                           (a_ctx.policyFlags & kLF_DoorFlag_IsAutoOrFrameless) == 0u;
 		auto* sourceDoor = RE::TESForm::LookupByID<RE::TESObjectREFR>(doorID);
@@ -1118,9 +1114,9 @@ namespace Portal::Scanner
 
 		if (!policyAllow || doorID == 0) {
 			if (cfg.verboseLog) {
-				if (hostExit || hostShop)
-					logger::info("[StreetCheck] host door={:08X} from={:08X} dest={:08X} innExit={} shop={}",
-						doorID, hostCellID, a_ctx.destCellFormID, hostExit, hostShop);
+				if (hostShop)
+					logger::info("[StreetCheck] host door={:08X} from={:08X} dest={:08X} shop={}",
+						doorID, hostCellID, a_ctx.destCellFormID, hostShop);
 				if (!fromInterior && !toInterior && cfg.allowCityGates)
 					logger::info("[CityGate] host door={:08X} held={:08X} ready={} flags=0x{:X}",
 						doorID, RemoteCellLite::HeldDoor(), RemoteCellLite::IsReady(), a_ctx.policyFlags);

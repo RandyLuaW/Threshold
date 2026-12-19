@@ -5606,7 +5606,7 @@ namespace Portal::RemoteCellLite
 				    HoldingCityGate() || REL::Module::get().version() != REL::Version{ 1, 5, 97, 0 }) return;
 				const auto cfg = Config::Get();
 				if (!cfg.enabled || (!cfg.traceInnGrounding && !cfg.innGrounding &&
-				    !(g_heldIsExterior ? cfg.stepInnStreetPreview : cfg.stepInnFrontPreview))) return;
+				    !(!g_heldIsExterior && cfg.stepInnFrontPreview))) return;
 				exterior = g_heldIsExterior;
 				if (!Side(RE::PlayerCharacter::GetSingleton(), !exterior) ||
 				    (exterior ? !g_heldWorldSpace || g_heldWorldSpace->GetFormID() != Inn::street :
@@ -5616,8 +5616,9 @@ namespace Portal::RemoteCellLite
 				serial = ++sequence;
 				center = m->linkedCenter;
 				active = true;
-				logger::info("[InnGround] begin batch={} door={:08X} street={} fix={} trace={}",
-					serial, m->sourceDoorID, exterior, fix, trace);
+				if (trace || cfg.verboseLog)
+					logger::info("[InnGround] begin batch={} door={:08X} street={} fix={} trace={}",
+						serial, m->sourceDoorID, exterior, fix, trace);
 				if (trace || fix) Sample(Phase::Before);
 			}
 
@@ -5646,8 +5647,9 @@ namespace Portal::RemoteCellLite
 					Sample(Phase::Close);
 					post = Clock::now() + std::chrono::milliseconds(550);
 				}
-				logger::info("[InnGround] end batch={} street={} passes={} checks={} moves={} brakes={} blocked={} overflow={}",
-					serial, exterior, pass, checks, moves, brakes, blocked, overflow);
+				if (trace || Config::Get().verboseLog)
+					logger::info("[InnGround] end batch={} street={} passes={} checks={} moves={} brakes={} blocked={} overflow={}",
+						serial, exterior, pass, checks, moves, brakes, blocked, overflow);
 			}
 
 			void Follow()
@@ -5764,7 +5766,8 @@ namespace Portal::RemoteCellLite
 				for (std::size_t i = 0; i < count; ++i)
 					if (present[i]) rows[keep++] = rows[i];
 				count = keep;
-				if (pass == 1 || moved || modelMoved || invalid || overflow || !paired || !modelPairs)
+				if ((Config::Get().traceInnGrounding || Config::Get().verboseLog) &&
+				    (pass == 1 || moved || modelMoved || invalid || overflow || !paired || !modelPairs))
 					logger::info("[InnItems] batch={} pass={} seen={} paired={} modelPairs={} moved64={} modelMoved64={} "
 						"top={:08X} base={:08X} dataDelta={:.1f} modelDelta={:.1f} overflow={} invalid={} "
 						"refPeak={:.1f} rawNear={} roomNear={}",
@@ -5793,9 +5796,9 @@ namespace Portal::RemoteCellLite
 			unsigned batch{}, warnings{}, retries{};
 			bool fullRoom{};
 
-			static Trial::Worlds ReadWorlds(RE::bhkWorld* room, RE::bhkWorld* host, bool street = false)
+			static Trial::Worlds ReadWorlds(RE::bhkWorld* room, RE::bhkWorld* host)
 			{
-				if (!room || !host || room == host || (!street && !room->toggleCollision)) return {};
+				if (!room || !host || room == host || !room->toggleCollision) return {};
 				const auto* a = static_cast<const RE::hkpWorld*>(room->referencedObject.get());
 				const auto* b = static_cast<const RE::hkpWorld*>(host->referencedObject.get());
 				if (!a || !b || a == b) return {};
@@ -5823,24 +5826,26 @@ namespace Portal::RemoteCellLite
 					m ? m->linkedDoorID : 0u, base ? base->GetFormID() : 0u
 				};
 				if (!route.Matches({g_heldIsExterior, g_heldCell && g_heldCell->IsInteriorCell()})) {
-					logger::warn("[InnStep] skipped batch={} reason=route", g_innGround.serial);
+					if (cfg.traceInnGrounding || cfg.verboseLog) logger::warn("[InnStep] skipped batch={} reason=route", g_innGround.serial);
 					return;
 				}
 				batch = g_innGround.serial;
 				fullRoom = cfg.fullRoomPhysics;
 				const bool armed = trial.Arm(ReadWorlds(g_heldCell->GetbhkWorld(), host->GetbhkWorld()));
 				deadline = Clock::now() + std::chrono::seconds(25);
-				logger::info("[InnStep] begin batch={} armed={} roomEnd={:.9g} hostEnd={:.9g} fullRoom={}",
-					batch, armed, trial.last.roomEnd, trial.last.hostEnd, fullRoom);
+				if (cfg.traceInnGrounding || cfg.verboseLog)
+					logger::info("[InnStep] begin batch={} armed={} roomEnd={:.9g} hostEnd={:.9g} fullRoom={}",
+						batch, armed, trial.last.roomEnd, trial.last.hostEnd, fullRoom);
 			}
 
 			void End()
 			{
 				if (!batch) return;
-				logger::info("[InnStep] end batch={} calls={} forward={} back={} same={} busy={} duplicate={} "
-					"itemChecks={} reason={} fullRoom={} modelWarnings={} queued={} stale={} retries={}",
-					batch, trial.calls, trial.forward, trial.back, trial.same, trial.busy, trial.duplicate, items.pass,
-					trial.stop ? trial.stop : "unmerge", fullRoom, warnings, trial.queued, trial.stale, retries);
+				if (const auto c = Config::Get(); c.traceInnGrounding || c.verboseLog)
+					logger::info("[InnStep] end batch={} calls={} forward={} back={} same={} busy={} duplicate={} "
+						"itemChecks={} reason={} fullRoom={} modelWarnings={} queued={} stale={} retries={}",
+						batch, trial.calls, trial.forward, trial.back, trial.same, trial.busy, trial.duplicate, items.pass,
+						trial.stop ? trial.stop : "unmerge", fullRoom, warnings, trial.queued, trial.stale, retries);
 				trial = {};
 				batch = 0;
 			}
@@ -5851,7 +5856,8 @@ namespace Portal::RemoteCellLite
 				const auto now = Clock::now();
 				if (now >= deadline) {
 					trial.Stop("timeout");
-					logger::info("[InnStep] stop batch={} calls={} reason=timeout", batch, trial.calls);
+					if (const auto c = Config::Get(); c.traceInnGrounding || c.verboseLog)
+						logger::info("[InnStep] stop batch={} calls={} reason=timeout", batch, trial.calls);
 					return;
 				}
 				if (items.pass && now < nextCheck) return;
@@ -5897,220 +5903,6 @@ namespace Portal::RemoteCellLite
 		};
 
 		InnPreview g_innPreview;
-
-		// SE only. SwitchToInterior can leave the warm outdoor world's collision
-		// toggle off. Never let the temporary value escape a single native call.
-		struct StreetPreview
-		{
-			using Trial = PreviewPhysics::InnStep;
-			struct Height { float x, y, peak; unsigned scan{}; };
-			std::unordered_map<RE::FormID, Height> heights;
-			Trial trial{};
-			Clock::time_point deadline{};
-			unsigned batch{}, waits{}, scan{};
-			bool initialCollision{};
-
-			static bool Route(RE::PlayerCharacter* player, RE::TESObjectCELL* host)
-			{
-				const auto* m = DoorGeometry::ActiveMapping();
-				if (!g_merged || !g_heldIsExterior || !g_heldCell || !g_heldWorldSpace ||
-				    !g_innGround.active || !g_innGround.exterior || g_innGround.fix ||
-				    !m || !m->valid || !Inn::Pair(m->sourceDoorID, m->linkedDoorID, true) ||
-				    !InnGround::Side(player, false) || player->GetParentCell() != host ||
-				    TesWorldSpace(RE::TES::GetSingleton()) != g_heldWorldSpace) return false;
-				auto* door = RE::TESForm::LookupByID<RE::TESObjectREFR>(Inn::exitDoor);
-				if (!door || door->GetParentCell() != host || door->IsDisabled() || door->IsDeleted()) return false;
-				auto* tp = door->extraList.GetByType<RE::ExtraTeleport>();
-				if (!tp || !tp->teleportData) return false;
-				const auto peer = tp->teleportData->linkedDoor.get();
-				if (!peer || peer->GetFormID() != m->linkedDoorID || peer->IsDeleted() || peer->IsDisabled() ||
-				    peer->GetWorldspace() != g_heldWorldSpace) return false;
-				auto* back = peer->extraList.GetByType<RE::ExtraTeleport>();
-				if (!back || !back->teleportData || back->teleportData->linkedDoor.get().get() != door) return false;
-				auto* base = door->GetBaseObject();
-				auto* other = peer->GetBaseObject();
-				const auto cfg = Config::Get();
-				const Trial::StreetRoute route{
-					cfg.enabled && cfg.enableLiveDoorway && cfg.stepInnStreetPreview && !cfg.innGrounding &&
-						!cfg.banneredMareHostExit && cfg.allowInteriorToExterior,
-					g_heldColdExterior, HoldingCityGate(), host->GetFormID(), g_heldWorldSpace->GetFormID(),
-					g_heldCell->GetFormID(), m->sourceDoorID, m->linkedDoorID,
-					base ? base->GetFormID() : 0u, other ? other->GetFormID() : 0u, g_heldCells.size()
-				};
-				return route.Matches() && g_heldCells.front() == g_heldCell;
-			}
-
-			void Start(RE::TESObjectREFR* door)
-			{
-				*this = {};
-				if (!door || door->GetFormID() != Inn::exitDoor || !Config::Get().stepInnStreetPreview ||
-				    REL::Module::get().version() != REL::Version{ 1, 5, 97, 0 }) return;
-				auto* player = RE::PlayerCharacter::GetSingleton();
-				auto* host = player ? player->GetParentCell() : nullptr;
-				if (!Route(player, host)) {
-					logger::warn("[StreetStep] skipped reason=route cold={} cells={} center={:08X} held={:08X}",
-						g_heldColdExterior, g_heldCells.size(), g_heldCell ? g_heldCell->GetFormID() : 0u, g_heldDoor);
-					return;
-				}
-				auto* world = g_heldCell->GetbhkWorld();
-				batch = g_innGround.serial;
-				deadline = Clock::now() + std::chrono::seconds(25);
-				const bool armed = trial.Arm(InnPreview::ReadWorlds(world, host->GetbhkWorld(), true));
-				initialCollision = world && world->toggleCollision;
-				logger::info("[StreetStep] begin batch={} armed={} held={:08X} cells={} collision={} remoteEnd={:.9g} hostEnd={:.9g}",
-					batch, armed, g_heldDoor, g_heldCells.size(), initialCollision, trial.last.roomEnd, trial.last.hostEnd);
-			}
-
-			void End()
-			{
-				if (!batch) return;
-				logger::info("[StreetStep] end batch={} calls={} forward={} back={} same={} queued={} waits={} duplicate={} "
-				             "actors={} remoteEnd={:.9g} reason={}", batch, trial.calls, trial.forward, trial.back, trial.same,
-					trial.queued, waits, trial.duplicate, heights.size(), trial.last.roomEnd, trial.stop ? trial.stop : "unmerge");
-				if (auto log = spdlog::default_logger()) log->flush();
-				*this = {};
-			}
-
-			void Stop(const char* why, RE::FormID actor = 0)
-			{
-				trial.Stop(why);
-				logger::warn("[StreetStep] stop batch={} calls={} reason={} actor={:08X}", batch, trial.calls, trial.stop, actor);
-			}
-
-			// Scan the held grid, not just the doorway's diagnostic radius. Keep
-			// actor references local and never promote or reposition an actor.
-			bool CheckActors(RE::bhkWorld* world, Trial::StreetSupport& support)
-			{
-				auto* list = RE::ProcessLists::GetSingleton();
-				if (!list) { Stop("process"); return false; }
-				std::array<RE::NiPointer<RE::Actor>, 160> actors{};
-				std::size_t count{};
-				list->ForEachHighActor([&](RE::Actor* a) {
-					if (a && !a->IsPlayerRef() && IsHeldCell(a->GetParentCell())) {
-						if (count == actors.size()) return RE::BSContainer::ForEachResult::kStop;
-						actors[count++].reset(a);
-					}
-					return RE::BSContainer::ForEachResult::kContinue;
-				});
-				if (count == actors.size()) { Stop("capacity"); return false; }
-				RE::FormID miss{};
-				float missDZ = std::numeric_limits<float>::quiet_NaN();
-				++scan;
-				for (std::size_t i = 0; i < count; ++i) {
-					auto* a = actors[i].get();
-					if (a->IsDisabled() || a->IsDeleted()) continue;
-					const auto id = a->GetFormID();
-					if (a->IsDead()) {
-						if (heights.contains(id)) { Stop("death", id); return false; }
-						continue;
-					}
-					if (!InnGround::Side(a, true) || !IsHeldCell(a->GetParentCell()) ||
-					    a->GetParentCell()->GetbhkWorld() != world) { Stop("actorWorld", id); return false; }
-					const auto p = a->GetPosition();
-					if (!id || !std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z) ||
-					    (!heights.contains(id) && heights.size() >= 192)) { Stop("actor", id); return false; }
-					auto& h = heights.try_emplace(id, Height{p.x, p.y, p.z}).first->second;
-					if (h.scan == scan) continue;
-					if (!Trial::StreetSupport::SafeHeight(h.peak, p.z)) { Stop("drop", id); return false; }
-					if (std::hypot(p.x-h.x, p.y-h.y) > 96.f) h = {p.x, p.y, p.z};
-					h.scan = scan;
-					h.peak = std::max(h.peak, p.z);
-					auto* cc = a->GetCharController();
-					if (!cc || !a->GetHighProcess() || a->IsInRagdollState()) continue;
-					const auto* state = a->AsActorState();
-					if (state->IsSwimming() || state->IsFlying() ||
-					    state->GetSitSleepState() != RE::SIT_SLEEP_STATE::kNormal) continue;
-					// After settling, a supported foot can use the controller's
-					// own contact. Still require independent static samples.
-					if (trial.calls && support.supported >= 2 && InnGround::Grounded(a, cc)) continue;
-					std::uint32_t filter{};
-					cc->GetCollisionFilterInfo(filter);
-					auto dz = InnGround::Floor(world, p, 0.f, filter, true);
-					if (!std::isfinite(dz)) {
-						constexpr auto layer = static_cast<std::uint32_t>(RE::COL_LAYER::kCharController);
-						dz = Trial::StreetSupport::AcrossEdge(dz, InnGround::Floor(world, p, -8.f, layer, true),
-							 InnGround::Floor(world, p, 8.f, layer, true));
-					}
-					support.Add(dz);
-					if (!miss && !Trial::StreetSupport::InRange(dz)) { miss = id; missDZ = dz; }
-				}
-				if (support.Ready()) return true;
-				if (++waits == 1 || waits % 60 == 0)
-					logger::info("[StreetStep] wait batch={} reason={} checked={} supported={} miss={:08X} dz={} calls={}",
-						batch, miss ? "footing" : "sampleCount", support.checked, support.supported, miss, missDZ, trial.calls);
-				return false;
-			}
-
-			void Step()
-			{
-				if (!batch || trial.stop || trial.inFlight) return;
-				auto* ui = RE::UI::GetSingleton();
-				if (!ui || ui->GameIsPaused()) return;
-				if (Clock::now() >= deadline) return Stop("timeout");
-				if (!DoorGeometry::IsOpenOrOpening()) return Stop("closing");
-				if (DoorGeometry::Fraction() != 1.f) return;
-				auto* player = RE::PlayerCharacter::GetSingleton();
-				auto* host = player ? player->GetParentCell() : nullptr;
-				if (batch != g_innGround.serial || DoorGeometry::ActiveDoorID() != Inn::exitDoor ||
-				    !DoorGeometry::ActiveApertureIsSane() || !Route(player, host)) return Stop("route");
-				if (HasHandedDestination() || SeamlessTravel::HasPendingTrip() || !g_mergeGroupRoot || !g_mergeParent ||
-				    g_mergedCell3D != g_mergeGroupRoot.get() || g_mergedCell3D->parent != g_mergeParent.get() ||
-				    g_stilledCollisions.empty() || !g_heldCell->IsAttached() ||
-				    !g_heldCell->GetRuntimeData().loadedData) return Stop("scene");
-				auto* world = g_heldCell->GetbhkWorld();
-				auto* local = host->GetbhkWorld();
-				const auto clocks = InnPreview::ReadWorlds(world, local, true);
-				if (!clocks.Valid() || clocks.host != trial.last.host || clocks.room != trial.last.room) return Stop("world");
-				if (clocks.roomEnd != trial.last.roomEnd) return Stop("externalStep");
-				static REL::Relocation<std::uint8_t*> collisionOff{ REL::RelocationID(514184, 400334) };
-				if (!collisionOff.get() || *collisionOff || !local->toggleCollision ||
-				    world->toggleCollision != initialCollision) return Stop("collision");
-				if (clocks.hostEnd == trial.last.hostEnd) { ++trial.duplicate; return; }
-				bool empty = g_pendingDetaches.empty() && g_exteriorSyncCursor >= g_exteriorPersistentSync.size();
-				for (auto* cell : g_heldCells) {
-					if (!cell || !cell->IsAttached() || !cell->GetRuntimeData().loadedData || cell->IsInteriorCell() ||
-					    cell->GetRuntimeData().worldSpace != g_heldWorldSpace || cell->GetbhkWorld() != world ||
-					    IsPendingDetach(cell) || IsHandedExterior(cell)) return Stop("grid");
-					auto* root = Cell3D(cell);
-					if (!root || root->parent != g_mergeGroupRoot.get()) return Stop("gridRoot");
-					const auto* data = cell->GetRuntimeData().loadedData;
-					empty = empty && !data->queuedRefCount && !data->criticalQueuedRefCount;
-				}
-				using StepFn = void (*)(RE::bhkWorld*, bool);
-				auto* vtbl = *reinterpret_cast<StepFn**>(world);
-				const auto slot = vtbl ? reinterpret_cast<std::uintptr_t>(vtbl[0x32]) : 0u;
-				if (!Hooks::InGameText(slot) || slot != REL::Module::get().base() + 0xDA64E0) return Stop("slot");
-				Trial::StreetSupport support{};
-				if (empty && !CheckActors(world, support)) return;
-				if (!empty && (!trial.queued || trial.queued % 60 == 0))
-					logger::info("[StreetStep] wait batch={} reason=queue queued={} calls={}", batch, trial.queued, trial.calls);
-				if (!trial.Take(InnPreview::ReadWorlds(world, local, true), true, empty)) return;
-				const float before = trial.last.roomEnd;
-				{
-					RE::NiPointer<RE::bhkWorld> keep(world);
-					struct Restore
-					{
-						bool& value;
-						bool saved;
-						~Restore() { value = saved; }
-					} restore{ world->toggleCollision, world->toggleCollision };
-					world->toggleCollision = true;
-					vtbl[0x32](world, false);
-				}
-				if (!batch || !trial.inFlight) return;
-				if (!g_merged || !g_heldCell || !g_heldCell->IsAttached() || !g_heldCell->GetRuntimeData().loadedData ||
-				    player->GetParentCell() != host || !host->IsAttached() || !host->GetRuntimeData().loadedData ||
-				    g_heldCell->GetbhkWorld() != world || host->GetbhkWorld() != local ||
-				    world->toggleCollision != initialCollision) return Stop("handover");
-				if (!trial.Finish(InnPreview::ReadWorlds(world, local, true))) return Stop("afterStep");
-				if (trial.calls == 1) {
-					logger::info("[StreetStep] first batch={} checked={} supported={} before={:.9g} remoteEnd={:.9g} hostEnd={:.9g} collisionAfter={} restored={}",
-						batch, support.checked, support.supported, before, trial.last.roomEnd, trial.last.hostEnd,
-						world->toggleCollision, world->toggleCollision == initialCollision);
-					if (auto log = spdlog::default_logger()) log->flush();
-				}
-			}
-		} g_streetPreview;
 
 	}
 
@@ -6409,10 +6201,6 @@ namespace Portal::RemoteCellLite
 			return;
 		}
 		if (g_merged && g_innGround.active) g_innGround.Tick();
-		if (g_merged && g_heldIsExterior) {
-			g_streetPreview.Step();
-			return;
-		}
 		const PreviewPhysics::Space space{ g_heldIsExterior, g_heldCell->IsInteriorCell() };
 		const bool preview = g_merged && space.CanPromote() && !g_innPreview.trial.stop;
 		if (HoldingCityGate() || (!preview && !space.CanStep(g_merged))) {
@@ -6470,8 +6258,9 @@ namespace Portal::RemoteCellLite
 			if (trial.calls == 1) {
 				// Require a fresh comparison on the player update before the second tick.
 				g_innPreview.nextCheck = {};
-				logger::info("[InnStep] first batch={} calls=1 before={:.9g} roomEnd={:.9g} hostEnd={:.9g}",
-					g_innPreview.batch, before, trial.last.roomEnd, trial.last.hostEnd);
+				if (const auto c = Config::Get(); c.traceInnGrounding || c.verboseLog)
+					logger::info("[InnStep] first batch={} calls=1 before={:.9g} roomEnd={:.9g} hostEnd={:.9g}",
+						g_innPreview.batch, before, trial.last.roomEnd, trial.last.hostEnd);
 			}
 		}
 	}
@@ -7478,7 +7267,6 @@ namespace Portal::RemoteCellLite
 			g_previewMotionFixed = 0;
 			MotionProbe::OpenPreview(true, a_sourceDoor ? a_sourceDoor->GetFormID() : g_heldDoor, g_heldCell->GetFormID());
 			g_previewScenery.mergeDoor = a_sourceDoor ? a_sourceDoor->GetFormID() : g_heldDoor;
-			g_streetPreview.Start(a_sourceDoor);
 			LogCoverage("merged", a_sourceDoor ? a_sourceDoor->GetFormID() : g_heldDoor, g_heldCell->GetFormID(), &g_heldCells);
 
 			{
@@ -7787,7 +7575,6 @@ namespace Portal::RemoteCellLite
 			return;
 		}
 		g_innPreview.End();
-		g_streetPreview.End();
 		g_innGround.Close();
 		if (g_heldIsExterior) {
 			SnapshotPreviewTrace(true);
@@ -8019,7 +7806,6 @@ namespace Portal::RemoteCellLite
 	void ResetPostCutMotionState() noexcept
 	{
 		g_innPreview.End();
-		g_streetPreview.End();
 		g_innGround = {};
 		EndInteriorCull();
 		g_borrowedModels = {};

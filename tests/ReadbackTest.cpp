@@ -831,15 +831,12 @@ void TestActorFrames()
 		const Space room{ false, true };
 		CHECK(room.CanPromote() && room.CanStep(false) && !room.CanStep(true));
 		using Inn = WhiterunTest;
-		for (bool host : { false, true })
-			for (bool shop : { false, true })
-				for (bool doctor : { false, true }) {
-					const Inn policy{ host, shop, doctor };
-					CHECK(policy.HostExit(0x1605E, false) == host && !policy.HostExit(0x1605E, true));
-					CHECK(!policy.HostExit(0x165B6, false) && !policy.HostExit(0, false));
-					CHECK(policy.SkipShop(false, 0x165B6) == (doctor && shop));
-					CHECK(!policy.SkipShop(true, 0x165B6) && !policy.SkipShop(false, 0x1605E));
-				}
+		for (bool shop : { false, true })
+			for (bool doctor : { false, true }) {
+				const Inn policy{ shop, doctor };
+				CHECK(policy.SkipShop(false, 0x165B6) == (doctor && shop));
+				CHECK(!policy.SkipShop(true, 0x165B6) && !policy.SkipShop(false, 0x1605E));
+			}
 		CHECK(Inn::KeepManager(true, 0x1A6F4, 0x16072, 0x252C7, 2, 2, 1, 1));
 		CHECK(!Inn::KeepManager(false, Inn::front, 0x16072, 0x252C7, 2, 2, 1, 1));
 		CHECK(!Inn::KeepManager(true, 0x2CC62, 0x16072, 0x252C7, 2, 2, 1, 1));

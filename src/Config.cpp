@@ -153,16 +153,12 @@ namespace Portal::Config
 					out.stepInnFrontPreview = ParseBool(val, false);
 				} else if (key == "bfullroomphysics") {
 					out.fullRoomPhysics = ParseBool(val, false);
-				} else if (key == "bstepinnstreetpreview") {
-					out.stepInnStreetPreview = ParseBool(val, false);
 				} else if (key == "bkeepinnexitmanager") {
 					out.keepInnExitManager = ParseBool(val, false);
 				} else if (key == "btraceinndoor") {
 					out.traceInnDoor = ParseBool(val, false);
 				} else if (key == "bskipverticaldoors") {
 					out.skipVerticalDoors = ParseBool(val, false);
-				} else if (key == "bbanneredmarehostexit") {
-					out.banneredMareHostExit = ParseBool(val, out.banneredMareHostExit);
 				} else if (key == "bkeepinndoormanager") {
 					out.keepInnDoorManager = ParseBool(val, out.keepInnDoorManager);
 				} else if (key == "bskiparcadiawithassetdoctor") {
@@ -280,8 +276,7 @@ namespace Portal::Config
 		}
 
 		out.fullRoomPhysics = out.fullRoomPhysics && out.stepInnFrontPreview;
-		out.stepInnStreetPreview = out.stepInnStreetPreview && !out.banneredMareHostExit;
-		if (out.stepInnFrontPreview || out.stepInnStreetPreview) out.innGrounding = false;
+		if (out.stepInnFrontPreview) out.innGrounding = false;
 		out.requestedDetach = out.detachDistance;
 		out.requestedExteriorDetach = out.exteriorDetachDistance;
 		if (out.detachDistance < out.preAttachDistance + 80.0f) {
@@ -324,14 +319,13 @@ namespace Portal::Config
 			return;
 		}
 		Publish(cfg);
-		logger::info("[InnStep] requested={} fullRoom={} hostExit={} innStreet={}",
-			cfg.stepInnFrontPreview, cfg.fullRoomPhysics, cfg.banneredMareHostExit, cfg.stepInnStreetPreview);
+		logger::info("[InnStep] requested={} fullRoom={}",
+			cfg.stepInnFrontPreview, cfg.fullRoomPhysics);
 		logger::info("[DoorPolicy] riverwoodFrame={} traceFrame={} innGrounding={} traceGround={} keepExitManager={} traceDoor={} skipVertical={}",
 			cfg.riverwoodFrame, cfg.traceFrameClip, cfg.innGrounding, cfg.traceInnGrounding,
 			cfg.keepInnExitManager, cfg.traceInnDoor, cfg.skipVerticalDoors);
-		logger::info("[ExteriorSafety] policy promote=false step={} legacyStep={} hostExit={} keepManager={} skipShop={} innStreet={}",
-			cfg.stepExteriorHavok, cfg.requestedExteriorStep, cfg.banneredMareHostExit, cfg.keepInnDoorManager, cfg.skipArcadiaWithAssetDoctor,
-			cfg.stepInnStreetPreview);
+		logger::info("[ExteriorSafety] policy promote=false step={} legacyStep={} keepManager={} skipShop={}",
+			cfg.stepExteriorHavok, cfg.requestedExteriorStep, cfg.keepInnDoorManager, cfg.skipArcadiaWithAssetDoctor);
 		logger::info("[Config] loaded {} (enabled={} intent={} ext2int={} int2int={} int2ext={} live={} gates={} verbose={})",
 			iniPath.string(), cfg.enabled, cfg.intentPreAttach,
 			cfg.allowExteriorToInterior, cfg.allowInteriorToInterior, cfg.allowInteriorToExterior,

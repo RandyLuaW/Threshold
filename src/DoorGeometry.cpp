@@ -990,7 +990,7 @@ namespace Portal::DoorGeometry
 		// Sample only at opening boundaries. App cull flags alone cannot prove a draw.
 		void LogSourceLeaf(const char* a_phase)
 		{
-			if (g_door.tracks.size() != 1 || !g_door.tracks.front().forcedSwing) {
+			if (!Config::Get().verboseLog || g_door.tracks.size() != 1 || !g_door.tracks.front().forcedSwing) {
 				return;
 			}
 			const auto& tr = g_door.tracks.front();
@@ -1314,7 +1314,7 @@ namespace Portal::DoorGeometry
 				tr.openLocal = nl;
 				tr.openQuat = MatrixToQuat(nl.rotate);
 				tr.forcedSwing = true;
-				if (a_tracks.size() == 1 || Config::Get().verboseLog) {
+				if (Config::Get().verboseLog) {
 					logger::info("[DoorSwing] door={:08X} leaf={} '{}' native={:.1f} axisZ={:.3f} fixed={} pinR={:.1f} "
 						"policy={} angle={:.1f} pivot=({:.1f},{:.1f},{:.1f}) gain={:.1f} block={:.2f}",
 						a_sourceID, i, leafName, vanillaDeg, hinge.worldAxisZ, fixedOrigin, hinge.pinR,
@@ -1466,10 +1466,12 @@ namespace Portal::DoorGeometry
 					probe.SetDelta(live, alternative, { apDst.center.x - frameDst.center.x, apDst.center.y - frameDst.center.y });
 				}
 			}
-			logger::info("[FramePair] door={:08X} linked={:08X} markers={} paired={} liveDeg={:.3f} proposedDeg={:.3f} "
-				"diffDeg={:.3f} applied={} markerDeg={:.3f} frameDeg={:.3f}",
-				m.sourceDoorID, m.linkedDoorID, markers, paired, degrees(live), degrees(alternative),
-				degrees(alternative - live), applied, degrees(markerYaw), degrees(frameYaw));
+			if (trace || cfg.verboseLog) {
+				logger::info("[FramePair] door={:08X} linked={:08X} markers={} paired={} liveDeg={:.3f} proposedDeg={:.3f} "
+					"diffDeg={:.3f} applied={} markerDeg={:.3f} frameDeg={:.3f}",
+					m.sourceDoorID, m.linkedDoorID, markers, paired, degrees(live), degrees(alternative),
+					degrees(alternative - live), applied, degrees(markerYaw), degrees(frameYaw));
+			}
 		}
 
 		// Rotate in horizontal XY so that src inward maps onto dest inward!

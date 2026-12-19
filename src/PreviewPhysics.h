@@ -12,7 +12,7 @@ namespace Portal::PreviewPhysics
 		static constexpr std::uint32_t inn = 0x0001605E;
 		static constexpr std::uint32_t shop = 0x000165B6;
 		static constexpr std::uint32_t front = 0x0001A6F4;
-		bool hostExit, skipShop, assetDoctor;
+		bool skipShop, assetDoctor;
 
 		[[nodiscard]] static constexpr bool KeepManager(bool enabled, std::uint32_t source,
 			std::uint32_t linked, std::uint32_t base, std::size_t leaves, std::size_t controllers,
@@ -22,11 +22,6 @@ namespace Portal::PreviewPhysics
 			                   (exitEnabled && source == 0x00016072 && linked == front);
 			return match && base == 0x000252C7 &&
 			       leaves == 2 && controllers == 2 && managers == 1 && writers == 1;
-		}
-
-		[[nodiscard]] constexpr bool HostExit(std::uint32_t from, bool toInterior) const noexcept
-		{
-			return hostExit && from == inn && !toInterior;
 		}
 
 		[[nodiscard]] constexpr bool SkipShop(bool fromInterior, std::uint32_t dest) const noexcept
@@ -156,47 +151,6 @@ namespace Portal::PreviewPhysics
 			[[nodiscard]] bool Valid() const noexcept
 			{
 				return room && host && room != host && std::isfinite(roomEnd) && std::isfinite(hostEnd);
-			}
-		};
-
-		// Independent of the normal room and unmerged physics paths. A warm
-		// 3x3 grid can be reused across several doors, so match the live pair.
-		struct StreetRoute
-		{
-			bool enabled, cold, gate;
-			std::uint32_t from, world, center, door, peer, base, peerBase;
-			std::size_t cells;
-
-			[[nodiscard]] constexpr bool Matches() const noexcept
-			{
-				return enabled && !cold && !gate && from == WhiterunTest::inn &&
-				       world == Inn::street && center == 0x1A276 && cells == 9 &&
-				       Inn::Pair(door, peer, true) && base == 0x252C7 && peerBase == base;
-			}
-		};
-
-		struct StreetSupport
-		{
-			unsigned checked{}, supported{};
-
-			// Short local ray in game units. A single hit cannot authorize a grid.
-			[[nodiscard]] static bool InRange(float dz) noexcept { return dz >= -32.f && dz <= 12.f; }
-			// When the center ray misses an edge, require two close contacts
-			// on opposite sides of the foot. Never override a measured drop.
-			[[nodiscard]] static float AcrossEdge(float center, float left, float right) noexcept
-			{
-				return !std::isfinite(center) && InRange(left) && InRange(right) && std::abs(left - right) <= 12.f ?
-				           (left + right) * .5f : center;
-			}
-			void Add(float dz) noexcept
-			{
-				++checked;
-				if (InRange(dz)) ++supported;
-			}
-			[[nodiscard]] bool Ready() const noexcept { return checked >= 2 && checked == supported; }
-			[[nodiscard]] static bool SafeHeight(float peak, float now) noexcept
-			{
-				return std::isfinite(peak) && std::isfinite(now) && peak - now < 48.f;
 			}
 		};
 

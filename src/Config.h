@@ -9,7 +9,6 @@ namespace Portal::Config
 	{
 		bool  enabled = true;
 		bool  intentPreAttach = true;
-		bool  banneredMareHostExit = true;
 		bool  keepInnDoorManager = false;  // Only the matching front door opts in via INI.
 		bool  skipArcadiaWithAssetDoctor = true;
 		float preAttachDistance = 350.0f;
@@ -54,7 +53,6 @@ namespace Portal::Config
 		bool  innGrounding = false;
 		bool  stepInnFrontPreview = false;
 		bool  fullRoomPhysics = false;
-		bool  stepInnStreetPreview = false;
 		bool  keepInnExitManager = false;
 		bool  traceInnDoor = false;
 		bool  skipVerticalDoors = false;
