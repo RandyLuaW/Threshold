@@ -57,55 +57,6 @@ namespace Portal::Scanner
 		RE::FormID         g_lastPlayerCell = 0;
 		std::unordered_map<RE::FormID, Clock::time_point> g_lastSkipLogAt;
 
-		// Observe the mapped keyboard action even if native activation never
-		// reaches LoadingFlow. Never synthesize input or replay a press.
-		struct InnExitWatch
-		{
-			bool down{}, aimed{};
-			unsigned samples{};
-			Clock::time_point next{};
-
-			void Tick(RE::PlayerCharacter* player)
-			{
-				auto* cell = player->GetParentCell();
-				if (!cell || cell->GetFormID() != PreviewPhysics::WhiterunTest::inn || !cell->IsAttached()) {
-					*this = {};
-					return;
-				}
-				constexpr auto id = PreviewPhysics::Inn::exitDoor;
-				auto* door = RE::TESForm::LookupByID<RE::TESObjectREFR>(id);
-				if (!door || door->IsDeleted() || door->GetParentCell() != cell ||
-				    player->GetPosition().GetSquaredDistance(door->GetPosition()) > 360.f * 360.f) {
-					*this = {};
-					return;
-				}
-				auto* map = RE::ControlMap::GetSingleton();
-				auto* devices = RE::BSInputDeviceManager::GetSingleton();
-				auto* keyboard = devices ? devices->GetKeyboard() : nullptr;
-				const auto key = map ? map->GetMappedKey("Activate", RE::INPUT_DEVICE::kKeyboard) : 0u;
-				const bool readable = keyboard && key && key < 255 && key < sizeof(keyboard->curState);
-				const bool pressed = readable && (keyboard->curState[key] & 0x80u);
-				const bool edge = pressed && !down;
-				down = pressed;
-				const auto* pick = RE::CrosshairPickData::GetSingleton();
-				const auto target = pick ? pick->target.get() : RE::NiPointer<RE::TESObjectREFR>{};
-				const auto hit = target ? target->GetFormID() : 0u;
-				const auto now = Clock::now();
-				if (!edge && (samples >= 64 || (aimed == (hit == id) && now < next))) return;
-				aimed = hit == id;
-				next = now + std::chrono::milliseconds(750);
-				logger::info("[InnDoor] sample door={:08X} n={} edge={} keyboard={} controls={} pick={} hit={:08X} "
-				             "locked={} blocked={} disabled={} held={:08X} ready={} merged={} pending={} lf={:X}",
-					id, ++samples, edge, readable, map && map->IsActivateControlsEnabled(), pick != nullptr, hit,
-					door->IsLocked(), door->IsActivationBlocked(), door->IsDisabled(), RemoteCellLite::HeldDoor(),
-					RemoteCellLite::IsReady(), RemoteCellLite::IsMerged(), SeamlessTravel::HasPendingTrip(), Bridge::GetStateFlags());
-				DoorGeometry::ObserveInnExit(door, edge ? "press" : "near");
-				if (edge) {
-					if (auto log = spdlog::default_logger()) log->flush();
-				}
-			}
-		} g_innExit;
-
 		void ClearCandidate() noexcept
 		{
 			g_candidateDoor = 0;
@@ -300,7 +251,7 @@ namespace Portal::Scanner
 			       CityGate::Resolve(player, door, world, x, y, key);
 		}
 
-		[[nodiscard]] PreviewPhysics::WhiterunTest LocalTest(const Config::Settings& cfg)
+		[[nodiscard]] PreviewPhysics::Compatibility LocalCompat(const Config::Settings& cfg)
 		{
 			// First call after DataLoaded. SKSE plugins stay loaded throughout the process.
 			static const bool doctor = ::GetModuleHandleW(L"AssetDoctor.dll") != nullptr;
@@ -441,9 +392,9 @@ namespace Portal::Scanner
 				if (toInterior && !(fromInterior ? cfg.allowInteriorToInterior : cfg.allowExteriorToInterior)) {
 					return RE::BSContainer::ForEachResult::kContinue;
 				}
-				const auto test = LocalTest(cfg);
-				if (toInterior && test.SkipShop(fromInterior, ctx.destCellFormID)) {
-					LogSkippedDoor(a_ref->GetFormID(), "[StreetCheck] skip shop dest=000165B6 AssetDoctor", false);
+				const auto compat = LocalCompat(cfg);
+				if (toInterior && compat.SkipShop(fromInterior, ctx.destCellFormID)) {
+					LogSkippedDoor(a_ref->GetFormID(), "[Compat] skip shop dest=000165B6 AssetDoctor", false);
 					return RE::BSContainer::ForEachResult::kContinue;
 				}
 				if (!PolicyEligible(ctx, fromInterior)) {
@@ -636,11 +587,6 @@ namespace Portal::Scanner
 
 			if (!g_loggedFirstTick) {
 				g_loggedFirstTick = true;
-				if (cfg.verboseLog) {
-					const auto test = LocalTest(cfg);
-					logger::info("[StreetCheck] skipShop={} assetDoctor={} trace={}",
-						test.skipShop, test.assetDoctor, cfg.traceInteriorActors);
-				}
 				auto* cell = a_player->GetParentCell();
 				const auto look = PlayerLookDirXY(a_player);
 				logger::info("[Scanner] First PlayerUpdate tick ok (cell=0x{:08X}, look=({:.2f},{:.2f}))",
@@ -667,7 +613,6 @@ namespace Portal::Scanner
 			auto*      ui = RE::UI::GetSingleton();
 			const bool paused = ui && ui->GameIsPaused();
 			DoorGeometry::TickPendingLinkedRestore(a_player, paused ? 0.0f : a_delta);
-			if (cfg.traceInnDoor && !paused) g_innExit.Tick(a_player);
 
 			if (!DoorGeometry::IsFullyClosed()) {
 				const bool wasClosing = DoorGeometry::IsClosing();
@@ -882,10 +827,10 @@ namespace Portal::Scanner
 				const bool             fromInt = curCell && curCell->IsInteriorCell();
 				if (Bridge::QueryDoorPolicy(best->doorID, verifyCtx) && PolicyEligible(verifyCtx, fromInt)) {
 					// A fast recheck may still refer to a candidate from an earlier full scan.
-					const auto test = LocalTest(cfg);
+					const auto compat = LocalCompat(cfg);
 					const bool toInt = (verifyCtx.policyFlags & kLF_DoorFlag_DestIsInterior) != 0u;
-					if ((toInt && test.SkipShop(fromInt, verifyCtx.destCellFormID)) ||
-					    (best->destCell && test.SkipShop(fromInt, best->destCell->GetFormID()))) {
+					if ((toInt && compat.SkipShop(fromInt, verifyCtx.destCellFormID)) ||
+					    (best->destCell && compat.SkipShop(fromInt, best->destCell->GetFormID()))) {
 						ClearCandidate();
 						return;
 					}
@@ -1004,12 +949,6 @@ namespace Portal::Scanner
 
 	bool OnDoorIntercept(const LoadingFlowDoorContext& a_ctx)
 	{
-		if (Config::Get().traceInnDoor && (a_ctx.sourceDoorFormID == PreviewPhysics::Inn::exitDoor ||
-		    a_ctx.effectiveDoorFormID == PreviewPhysics::Inn::exitDoor)) {
-			logger::info("[InnDoor] callback source={:08X} effective={:08X} from={:08X} flags={:X}",
-				a_ctx.sourceDoorFormID, a_ctx.effectiveDoorFormID, a_ctx.fromCellFormID, a_ctx.policyFlags);
-			if (auto log = spdlog::default_logger()) log->flush();
-		}
 		RemoteCellLite::CancelGateFallback();
 		return RouteDoor(a_ctx, true);
 	}
@@ -1017,14 +956,7 @@ namespace Portal::Scanner
 	static bool RouteDoor(const LoadingFlowDoorContext& a_ctx, bool allowBuffer)
 	{
 		const auto& cfg = Config::Get();
-		const bool trace = cfg.traceInnDoor && (a_ctx.sourceDoorFormID == PreviewPhysics::Inn::exitDoor ||
-		                                        a_ctx.effectiveDoorFormID == PreviewPhysics::Inn::exitDoor);
-		const auto route = [&](bool handled, const char* action) {
-			if (trace) {
-				logger::info("[InnDoor] route src={:08X} effective={:08X} from={:08X} flags={:X} action={} handled={} retry={}",
-					a_ctx.sourceDoorFormID, a_ctx.effectiveDoorFormID, a_ctx.fromCellFormID, a_ctx.policyFlags, action, handled, !allowBuffer);
-				if (auto log = spdlog::default_logger()) log->flush();
-			}
+		const auto route = [&](bool handled, const char*) {
 			return handled;
 		};
 		if (!cfg.enabled || !RemoteCellLite::HooksReady() || !SeamlessTravel::HooksReady()) {
@@ -1067,8 +999,8 @@ namespace Portal::Scanner
 		}
 		const bool fromInterior = hostCell && hostCell->IsInteriorCell();
 		const bool toInterior = (a_ctx.policyFlags & kLF_DoorFlag_DestIsInterior) != 0u;
-		const auto test = LocalTest(cfg);
-		const bool hostShop = toInterior && test.SkipShop(fromInterior, a_ctx.destCellFormID);
+		const auto compat = LocalCompat(cfg);
+		const bool hostShop = toInterior && compat.SkipShop(fromInterior, a_ctx.destCellFormID);
 		const bool allowIntToExt = fromInterior && !toInterior && cfg.allowInteriorToExterior &&
 		                           RemoteCellLite::ExteriorSupported() &&
 		                           (a_ctx.policyFlags & kLF_DoorFlag_IsAutoOrFrameless) == 0u;
@@ -1115,8 +1047,8 @@ namespace Portal::Scanner
 		if (!policyAllow || doorID == 0) {
 			if (cfg.verboseLog) {
 				if (hostShop)
-					logger::info("[StreetCheck] host door={:08X} from={:08X} dest={:08X} shop={}",
-						doorID, hostCellID, a_ctx.destCellFormID, hostShop);
+					logger::info("[Compat] host door={:08X} from={:08X} dest={:08X} shop=true",
+						doorID, hostCellID, a_ctx.destCellFormID);
 				if (!fromInterior && !toInterior && cfg.allowCityGates)
 					logger::info("[CityGate] host door={:08X} held={:08X} ready={} flags=0x{:X}",
 						doorID, RemoteCellLite::HeldDoor(), RemoteCellLite::IsReady(), a_ctx.policyFlags);
@@ -1274,7 +1206,6 @@ namespace Portal::Scanner
 
 	void OnGameLoadOrReset()
 	{
-		g_innExit = {};
 		RemoteCellLite::CancelGateFallback();
 		CancelSwitchPress("reset");
 		ClosePortalImmediate();

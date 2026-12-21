@@ -2,6 +2,23 @@
 
 All notable changes to **Threshold** are documented in this file.
 
+## [1.0.2] — 2026-12-21
+
+Major preview-physics and configuration update built on `1.0.1` (verified in game on SE `1.5.97` across cold-load and warm re-entry exterior cycles; AE `1.6.x` / `1.7.x` remain experimental and unverified in game), packaged inside a single multi-runtime FOMOD installer.
+
+- **Unified continuous preview physics (`PreviewPhysics.h`, `RemoteCellLite.cpp`, `bPreviewPhysics=1`, SE `1.5.97` only):**
+  - Replaces the earlier scoped single-interior stepping experiment with unified continuous preview stepping (`RoomPhysics` and `ExteriorPhysics`) across all eligible interiors and both warm and cold exterior grids, resolving floating/sliding outdoor NPCs when looking out through open doorways.
+  - **Full-grid detached static floor restoration (`RestoreExterior`, `PumpColdRestore`):** Scans both the persistent cell (5x5) and all held exterior cells for detached `kFixed` walkable structures (`STAT`, `SCOL`, `MSTT`, non-water `ACTI`, radius widened `4096 -> 16384`), and incrementally restores floors every 500 ms during cold loads while `!g_ready`.
+  - **Dynamic-blocker-penetrating floor checks & general admission (`PreviewGround::Floor`, `FixedContact`, `StreetSupport`):** Retries raycasts 4 units beneath non-walkable hits (up to 4 retries) to locate real structural floors through passing NPCs/clutter, expands `FixedContact` to all non-actor `kFixed` structures, routes actors over verified flat floors into `preAir` landing supervision, and applies a general readiness gate without single-point lockups.
+  - **Symmetric floor teardown & `SafeDrop` fix:** Restricts `SafeDrop` / `LedgeDropSupported` to `trial.calls > 0` and keeps restored static floors attached across `Stop()` / `End()`, performing a single symmetric `UndoExterior()` on `ReleaseExterior()` (`unmatched=0`).
+  - **Cold-load fall-velocity clamping (`ClampFrozenFallVelocity`):** On the first step only (`calls == 0 -> 1`), clamps abnormally accumulated downward velocity (`vz < -10 m/s`) back to `-2 m/s` via `SetLinearVelocityImpl` without altering actor coordinates, heading, animations, or grounded state.
+- **Streamlined INI baseline (`Threshold.ini`, `Config.{h,cpp}`, 47 keys):**
+  - Reduced `Threshold.ini` from 77 keys to 47 keys by internalizing already-stable behaviors (`riverwoodFrame`, `interiorActorPreviewCull`, `interiorActorAperture`, `skipArcadiaWithAssetDoctor`, cold-static/city-gate recovery helpers) as compile-time constants and retiring obsolete legacy/diagnostic micro-toggles. Removed keys in older INI files are silently ignored.
+- **Zero default background log spam (`Threshold.ini`, `DoorGeometry.cpp`, `Scanner.cpp`, `RemoteCellLite.cpp`):**
+  - Ships all diagnostic and logging switches (`bVerboseLog=0`, `bGpuMotionProbe=0`) off by default.
+  - Gated per-door runtime info logs (`[DoorLeaf]`, `[DoorSwing]`, `[VerticalDoor]`, plus `[RoomPhysics]` / `[ExteriorPhysics]` traces) behind `bVerboseLog=1` so normal play writes only one-time startup/hook/config lines and warnings/errors. Enable `bVerboseLog=1` in `Threshold.ini` or the in-game **Diagnostics** tab when collecting logs for bug reports.
+- **Verification note:** Verified in game on SE `1.5.97` in Solitude (Castle Dour cold load + two warm re-entries: 3 exterior cycles, 2 interior cycles, 5,017 exterior steps, 69 interior steps, all 3 cleanups `unmatched=0`); Whiterun Bannered Mare was verified on the preceding baseline sharing the same invariants. All five offline test suites (`FrameClipTest` 176 checks, `DoorSwingTest` 16 checks, `MotionReadbackTest`, `PortalMenuTest` 109 checks incl. 60 Chinese labels, `ThresholdRenderTest`) pass on `1.0.2`. AE `1.6.x` / `1.7.x` builds remain experimental and unverified in game (preview stepping is safely skipped outside SE `1.5.97`).
+
 ## [1.0.1] — 2026-12-19
 
 Maintenance and doorway-handling update built on `1.0.0` (SE `1.5.97` verified on individual updated paths; AE `1.6.x` / `1.7.x` remain experimental and unverified in game), packaged inside a single multi-runtime FOMOD installer.

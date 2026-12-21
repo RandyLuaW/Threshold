@@ -867,7 +867,7 @@ namespace Portal::NativeRenderLite
 			snap.world = cell->GetRuntimeData().worldSpace;
 			snap.valid = true;
 			const auto cfg = Config::Get();
-			if (cfg.gpuMotionProbe || cfg.dialWeatherPreview || cfg.traceDoorWeather) {
+			if (cfg.gpuMotionProbe || cfg.dialWeatherPreview || cfg.verboseLog) {
 				snap.cellID = cell->GetFormID();
 				snap.currentID = sky->currentWeather ? sky->currentWeather->GetFormID() : 0u;
 				snap.lastID = sky->lastWeather ? sky->lastWeather->GetFormID() : 0u;
@@ -919,7 +919,7 @@ namespace Portal::NativeRenderLite
 			const auto cfg = Config::Get();
 			auto* atmosphere = RE::Sky::GetSingleton();
 			const auto host = WeatherPreview::Read(atmosphere);
-			const auto* target = (cfg.dialWeatherPreview || cfg.traceDoorWeather) ? WeatherPreview::Find(host.current) : nullptr;
+			const auto* target = (cfg.dialWeatherPreview || cfg.verboseLog) ? WeatherPreview::Find(host.current) : nullptr;
 			const auto predicted = target ? target->id : 0u;
 			const auto* captured = RecentOutdoorSnapshot(a_door.worldSpace);
 			const bool sameWorld = captured && a_door.worldSpace && captured->world == a_door.worldSpace;
@@ -1055,7 +1055,7 @@ namespace Portal::NativeRenderLite
 
 			g_extLightFrame.valid = true;
 
-			if (cfg.traceDoorWeather && g_inInteriorThisFrame) {
+			if (cfg.verboseLog && g_inInteriorThisFrame) {
 				using Choice = WeatherPreview::Choice;
 				const char* reason = !cfg.dialWeatherPreview ? "disabled" : !a_door.worldSpace ? "noWorld" :
 					!host.Stable() ? "hostTransition" : !target ? "unmapped" :

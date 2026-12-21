@@ -830,29 +830,18 @@ void TestActorFrames()
 			CHECK(!space.CanPromote() && !space.CanStep(false) && !space.CanStep(true));
 		const Space room{ false, true };
 		CHECK(room.CanPromote() && room.CanStep(false) && !room.CanStep(true));
-		using Inn = WhiterunTest;
 		for (bool shop : { false, true })
 			for (bool doctor : { false, true }) {
-				const Inn policy{ shop, doctor };
-				CHECK(policy.SkipShop(false, 0x165B6) == (doctor && shop));
-				CHECK(!policy.SkipShop(true, 0x165B6) && !policy.SkipShop(false, 0x1605E));
+				const Compatibility compat{ shop, doctor };
+				CHECK(compat.SkipShop(false, 0x165B6) == (doctor && shop));
+				CHECK(!compat.SkipShop(true, 0x165B6) && !compat.SkipShop(false, 0x1605E));
 			}
-		CHECK(Inn::KeepManager(true, 0x1A6F4, 0x16072, 0x252C7, 2, 2, 1, 1));
-		CHECK(!Inn::KeepManager(false, Inn::front, 0x16072, 0x252C7, 2, 2, 1, 1));
-		CHECK(!Inn::KeepManager(true, 0x2CC62, 0x16072, 0x252C7, 2, 2, 1, 1));
-		CHECK(!Inn::KeepManager(true, 0x16072, Inn::front, 0x252C7, 2, 2, 1, 1));
-		CHECK(Inn::KeepManager(false, 0x16072, Inn::front, 0x252C7, 2, 2, 1, 1, true));
-		CHECK(!Inn::KeepManager(false, Inn::front, 0x16072, 0x252C7, 2, 2, 1, 1, true));
-		CHECK(!Inn::KeepManager(true, 0x16072, Inn::front, 0x252C7, 2, 3, 1, 1, true));
-		CHECK(!Inn::KeepManager(true, 0x16072, 0x2CC62, 0x252C7, 2, 2, 1, 1, true));
-		CHECK(!Inn::KeepManager(true, 0x16072, Inn::front, 0x252C6, 2, 2, 1, 1, true));
-		CHECK(!Inn::KeepManager(true, Inn::front, 0x16071, 0x252C7, 2, 2, 1, 1));
-		CHECK(!Inn::KeepManager(true, Inn::front, 0x16072, 0x252C6, 2, 2, 1, 1));
-		CHECK(!Inn::KeepManager(true, Inn::front, 0x16072, 0x252C7, 1, 2, 1, 1));
-		CHECK(!Inn::KeepManager(true, Inn::front, 0x16072, 0x252C7, 2, 3, 1, 1));
-		CHECK(!Inn::KeepManager(true, Inn::front, 0x16072, 0x252C7, 2, 2, 2, 0));
-		CHECK(!Inn::KeepManager(true, Inn::front, 0x16072, 0x252C7, 2, 2, 1, 0));
-		std::puts("PASS exterior isolation, Whiterun routing and door controller guards");
+		CHECK(KeepDoubleLeafManager(2, 2, 1, 1));
+		CHECK(!KeepDoubleLeafManager(1, 2, 1, 1));
+		CHECK(!KeepDoubleLeafManager(2, 3, 1, 1));
+		CHECK(!KeepDoubleLeafManager(2, 2, 2, 0));
+		CHECK(!KeepDoubleLeafManager(2, 2, 1, 0));
+		std::puts("PASS exterior isolation, compatibility routing and double-leaf door controller guards");
 	}
 
 	void TestPreviewCull()

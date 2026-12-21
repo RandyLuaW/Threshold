@@ -89,106 +89,32 @@ namespace Portal::Menu
 		auto original = GetBytes(path);
 		Config::Load();
 		const auto active = Config::Get();
-		Check(active.dialWeatherPreview && !active.traceDoorWeather, "weather preview without tracing");
-		Check(active.riverwoodFrame && !active.innGrounding && !active.traceInnGrounding &&
-		      active.stepInnFrontPreview && active.fullRoomPhysics, "release step options without manual positioning or grounding trace");
-		Check(active.keepInnExitManager && !active.traceInnDoor && active.skipVerticalDoors,
-		      "release exit manager and vertical door fallback on, trace off");
+		Check(active.openShaders227 && active.dialWeatherPreview && active.previewPhysics && active.skipVerticalDoors,
+		      "packaged defaults enable unified preview physics, weather, lighting and vertical door skip");
+		Check(!active.verboseLog && !active.gpuMotionProbe, "quiet defaults");
+		Check(active.worldMotionFallback && active.sparseMotionTraversal && active.recoverColdStatics &&
+		      active.recoverBorrowedModels && active.recoverColdTrees && active.exteriorSwitchDebounce &&
+		      active.interiorActorPreviewCull && active.interiorActorAperture && active.riverwoodFrame &&
+		      active.skipArcadiaWithAssetDoctor, "internalized stable defaults stay active");
 		{
-			Config::Settings oldIni{};
-			std::istringstream noKeys("[General]\nbEnabled=1\n");
-			Check(Config::Parse(noKeys, oldIni) && !oldIni.riverwoodFrame && !oldIni.innGrounding && !oldIni.traceInnGrounding &&
-			      !oldIni.stepInnFrontPreview && !oldIni.fullRoomPhysics &&
-			      !oldIni.keepInnExitManager && !oldIni.traceInnDoor && !oldIni.skipVerticalDoors, "legacy ini opts out");
-			Config::Settings split{};
-			Config::Settings both{};
-			std::istringstream dual("[General]\nbInnGrounding=1\n[PreAttach]\nbStepInnFrontPreview=1\nbFullRoomPhysics=1\n");
-			Check(Config::Parse(dual, both) && !both.innGrounding && both.stepInnFrontPreview &&
-			      !both.traceInnGrounding && both.fullRoomPhysics, "no actor writes when room stepping, trace independent");
-			Config::Settings invalid{};
-			std::istringstream bad("[PreAttach]\nbFullRoomPhysics=1\nbStepInnFrontPreview=invalid\n");
-			Check(Config::Parse(bad, invalid) && !invalid.stepInnFrontPreview && !invalid.fullRoomPhysics, "no orphan override");
-			Config::Settings invalidNew{};
-			std::istringstream badNew("[PreAttach]\nbKeepInnExitManager=maybe\nbTraceInnDoor=2\nbSkipVerticalDoors=nope\n");
-			Check(Config::Parse(badNew, invalidNew) && !invalidNew.keepInnExitManager &&
-			      !invalidNew.traceInnDoor && !invalidNew.skipVerticalDoors, "invalid door-policy keys fail closed");
+			Config::Settings minimal{};
+			std::istringstream minimalIni("[General]\nbEnabled=1\n");
+			Check(Config::Parse(minimalIni, minimal) && minimal.previewPhysics && minimal.openShaders227 &&
+			      minimal.dialWeatherPreview && minimal.skipVerticalDoors && !minimal.verboseLog && !minimal.gpuMotionProbe,
+			      "minimal INI inherits clean defaults");
+			Config::Settings optOut{};
+			std::istringstream disabled("[General]\nbOpenShaders227=0\nbDialWeatherPreview=0\nbVerboseLog=1\n"
+			                            "[PreAttach]\nbSkipVerticalDoors=0\n[PortalM2]\nbPreviewPhysics=0\n");
+			Check(Config::Parse(disabled, optOut) && !optOut.openShaders227 && !optOut.dialWeatherPreview &&
+			      optOut.verboseLog && !optOut.skipVerticalDoors && !optOut.previewPhysics,
+			      "kept switches can each be disabled independently");
 			Config::Settings legacyIgnored{};
-			std::istringstream legacyInn("[PreAttach]\nbBanneredMareHostExit=1\nbStepInnStreetPreview=1\nbSkipVerticalDoors=1\n");
-			Check(Config::Parse(legacyInn, legacyIgnored) && legacyIgnored.skipVerticalDoors, "removed inn-exit keys ignored cleanly");
-			std::istringstream partial("[General]\nbTraceFrameClip=0\nbRiverwoodFrame=1\nbInnGrounding=invalid\nbTraceInnGrounding=1\n");
-			Check(Config::Parse(partial, split) && split.riverwoodFrame && !split.traceFrameClip && !split.innGrounding && split.traceInnGrounding, "independent diagnostics and fail closed");
+			std::istringstream legacyKeys("[General]\nbInnGrounding=1\nbTraceInnGrounding=1\nbTraceFrameClip=1\n"
+			                              "[PreAttach]\nbStepInnStreetPreview=0\nbBanneredMareHostExit=1\nbTraceInnDoor=1\n"
+			                              "[PortalM2]\nbStepExteriorHavok=1\n");
+			Check(Config::Parse(legacyKeys, legacyIgnored) && legacyIgnored.previewPhysics && !legacyIgnored.verboseLog,
+			      "obsolete probe and Bannered-Mare-only INI keys are harmlessly ignored");
 		}
-		Check(!active.traceFrameClip, "frame comparison disabled in release INI");
-		Check(active.keepInnDoorManager && active.skipArcadiaWithAssetDoctor &&
-			!active.requestedExteriorStep && !active.stepExteriorHavok, "packaged Whiterun safety settings and legacy global exterior step off");
-		{
-			Config::Settings defaults{}, old{};
-			std::istringstream missing("[PreAttach]\nbIntentPreAttach=1\n");
-			Check(Config::Parse(missing, defaults) && !defaults.traceFrameClip && !defaults.keepInnDoorManager &&
-				defaults.skipArcadiaWithAssetDoctor, "missing keys preserve normal freeze");
-			std::istringstream overrides("[PreAttach]\nbKeepInnDoorManager=0\n"
-				"bSkipArcadiaWithAssetDoctor=0\n[PortalM2]\nbStepExteriorHavok=1\n");
-			old.keepInnDoorManager = true;
-			Check(Config::Parse(overrides, old) && !old.keepInnDoorManager &&
-				!old.skipArcadiaWithAssetDoctor && old.requestedExteriorStep && !old.stepExteriorHavok,
-				"independent controls and inert legacy exterior step");
-		}
-		Check(active.openShaders227, "2.27 profile requested by R32");
-		{
-			Config::Settings prior{};
-			std::istringstream old("[General]\nbDialWeatherPreview=1\n");
-			Check(Config::Parse(old, prior) && !prior.openShaders227, "R31 config does not opt in");
-			auto opt = active;
-			std::istringstream disabled("[General]\nbOpenShaders227=0\nbDialWeatherPreview=1\n");
-			Check(Config::Parse(disabled, opt) && !opt.openShaders227 && opt.dialWeatherPreview, "independent rollback");
-		}
-		{
-			Config::Settings prior{};
-			std::istringstream before("[General]\nbVerboseLog=0\n");
-			Check(Config::Parse(before, prior) && !prior.dialWeatherPreview && !prior.traceDoorWeather,
-				"older INI preserves R30");
-			auto opt = active;
-			std::istringstream traceOnly("[General]\nbDialWeatherPreview=0\nbTraceDoorWeather=1\n");
-			Check(Config::Parse(traceOnly, opt) && !opt.dialWeatherPreview && opt.traceDoorWeather,
-				"trace without changing the preview");
-			std::istringstream previewOnly("[General]\nbDialWeatherPreview=1\nbTraceDoorWeather=0\n");
-			Check(Config::Parse(previewOnly, opt) && opt.dialWeatherPreview && !opt.traceDoorWeather,
-				"preview without tracing");
-		}
-	Check(active.interiorActorAperture, "R30 test INI enables the aperture test");
-	{
-		std::istringstream v29("[PortalM2]\nbInteriorActorPreviewCull=1\n");
-		Config::Settings previous{};
-		Check(Config::Parse(v29, previous) && previous.interiorActorPreviewCull && !previous.interiorActorAperture,
-			"R29 INI does not enable code 5");
-		std::istringstream rollback("[PortalM2]\nbInteriorActorPreviewCull=1\nbInteriorActorAperture=0\n");
-		Config::Settings explicitOff{};
-		explicitOff.interiorActorAperture = true;
-		Check(Config::Parse(rollback, explicitOff) && explicitOff.interiorActorPreviewCull && !explicitOff.interiorActorAperture,
-			"aperture trial can be disabled independently");
-	}
-	Check(active.interiorActorPreviewCull && active.showMergedActors && active.nativeClipMask, "R29 package requests actor culling");
-	{
-		std::istringstream previous("[PortalM2]\nbShowMergedActors=1\n");
-		Config::Settings old{};
-		Check(Config::Parse(previous, old) && !old.interiorActorPreviewCull, "older files preserve R28 actor behavior");
-		std::istringstream disabled("[PortalM2]\nbInteriorActorPreviewCull=0\n");
-		Config::Settings settings{};
-		settings.interiorActorPreviewCull = true;
-		Check(Config::Parse(disabled, settings) && !settings.interiorActorPreviewCull, "independent visibility opt-out");
-	}
-	Check(!active.traceInteriorActors && !active.verboseLog && !active.gpuMotionProbe, "quiet defaults");
-	{
-		Config::Settings old{};
-		std::istringstream previous("[General]\nbVerboseLog=0\nbGpuMotionProbe=0\n");
-		Check(Config::Parse(previous, old) && !old.traceInteriorActors, "tracing requires explicit opt-in");
-		std::istringstream trace("[General]\nbTraceInteriorActors=1\n");
-		Check(Config::Parse(trace, old) && old.traceInteriorActors, "actor diagnostic opt-in");
-		Config::Settings optOut{};
-		std::istringstream disabled("[General]\nbTraceInteriorActors=0\nbVerboseLog=1\n");
-		Check(Config::Parse(disabled, optOut) && !optOut.traceInteriorActors && optOut.verboseLog,
-			"actor trace can be disabled without muting detailed logs");
-	}
 		Check(active.enabled && Values::Read(active) == Values{}, "packaged recommendations with old INI present");
 		Check(active.recoverCityGateFallback && active.recoverBorrowedModels, "r20 recovery defaults");
 		Register(nullptr, {});
@@ -234,15 +160,9 @@ namespace Portal::Menu
 		Press("reload");
 		queued();
 		Check(Update(idle) && !state.Dirty() && Config::Get().gpuMotionProbe, "reload");
-		Check(Config::Get().openShaders227 && Config::Get().dialWeatherPreview && !Config::Get().traceDoorWeather, "menu reload preserves weather and lighting");
-		Check(Config::Get().riverwoodFrame && !Config::Get().innGrounding && !Config::Get().traceInnGrounding &&
-		      Config::Get().stepInnFrontPreview && Config::Get().fullRoomPhysics, "menu preserves advanced options");
-		Check(Config::Get().keepInnExitManager && !Config::Get().traceInnDoor && Config::Get().skipVerticalDoors,
-		      "menu save and reload preserve door-policy keys");
-		Check(!Config::Get().traceFrameClip && Config::Get().keepInnDoorManager &&
-			Config::Get().skipArcadiaWithAssetDoctor && !Config::Get().traceInteriorActors &&
-			Config::Get().interiorActorPreviewCull && Config::Get().interiorActorAperture,
-			"save and reload preserve routing and visibility with tracing off");
+		Check(Config::Get().openShaders227 && Config::Get().dialWeatherPreview && Config::Get().previewPhysics &&
+		      Config::Get().skipVerticalDoors && !Config::Get().verboseLog,
+		      "menu save and reload preserve unified settings");
 		const auto old = labels;
 		fs::copy_file(zh, "Data/SKSE/Plugins/Threshold_Lang.ini");
 		LoadLabels(Config::LangPath);

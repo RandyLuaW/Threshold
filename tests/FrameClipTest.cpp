@@ -59,7 +59,7 @@ int main()
 	}
 	Check(Trader(0x1341F, 0x133E9) && Trader(0x133E9, 0x1341F), "both trader directions");
 	Check(!Trader(0x36EDD, 0x36EEC) && !Trader(0x1341F, 0x16072) && !Trader(0x133E9, 0x133E9), "unrelated and asymmetric pairs");
-	Check(TraderFace(48, 6.5f, 2.5f, .938f) && TraderFace(48, 6.5f, .54f, .9999f), "recorded trader face pair");
+	Check(TraderFace(48, 6.5f, 2.5f, .938f) && TraderFace(48, 6.5f, .54f, .9999f), "recorded R58 pair");
 	Check(!TraderFace(48, 6.5f, 7.f, .938f) && !TraderFace(48, 6.5f, 0, .80f) &&
 	      !TraderFace(48, 12, 0, 1) && !TraderFace(48, 5, std::numeric_limits<float>::quiet_NaN(), 1), "unknown models fail closed");
 	// When live switches to the measured frame the counterfactual must undo
@@ -72,43 +72,208 @@ int main()
 	const auto back = undo.MergedPoint(frame.MergedPoint(location));
 	Check(Near(back.x, location.x) && Near(back.y, location.y), "return to original marker preview");
 	using namespace Portal::PreviewPhysics;
-	Check(Inn::Pair(0x16072, 0x1A6F4, true) && Inn::Pair(0x1A6F4, 0x16072, false), "front door both ways");
-	Check(!Inn::Pair(0x16072, 0x1A6F4, false) && !Inn::Pair(0x16072, 0x1341F, true), "wrong world or peer");
-	Check(!Space{true, false}.CanStep(false) && !Space{false, true}.CanStep(true), "retain merged and exterior isolation");
-	Inn::Sample air{ 1, 2, 3, -128, -1104, 64, 1.82879996f, -23.544f, 36.466614f, true };
-	Inn::Track t0{};
-	Check(!t0.Observe(air, 1) && !t0.Observe(air, 2), "no immediate move on arrival");
-	air.vz = -72.10349f;
-	Check(t0.Observe(air, 3), "stationary despite increasing downward velocity");
-	Check(!t0.Observe(air, 5), "missing frame breaks evidence");
-	for (int i=0; i<9; ++i) {
-		auto other = air;
-		switch (i) {
-		case 0: ++other.controller; break;
-		case 1: ++other.world; break;
-		case 2: other.vz = 2; break;
-		case 3: other.time += .05f; break;
-		case 4: other.z -= 1.f; break;
-		case 5: other.air = false; break;
-		case 6: other.ccZ = std::numeric_limits<float>::quiet_NaN(); break;
-		case 7: ++other.ref; break;
-		case 8: other.x += 3; break;
-		}
-		Check(!other.Stalled(air), "reject changed or unreliable state");
-	}
-	t0.adjusted = true;
-	Check(!t0.Observe(air, 6) && !t0.Observe(air, 7), "no repeated height adjustment");
-	t0.adjusted = false;
-	t0.checks = 3;
-	Check(!t0.Observe(air, 8), "bounded support refresh");
-	Check(Inn::Footing(3.6f, 3.5f, 3.7f) && Inn::Footing(-10, -10, -10), "shallow contact either side of feet");
-	Check(!Inn::Footing(-17, -17, -17) && !Inn::Footing(7, 7, 7) && !Inn::Footing(-3, -3, -8) &&
-	      !Inn::Footing(0, std::numeric_limits<float>::quiet_NaN(), 0), "deep drop, high obstacle, stair edge or no hit");
-	Check(Inn::Arrest(true, 0, 0, -23.544f) && !Inn::Arrest(false, 0, 0, -23.544f), "arrest only after support");
-	Check(!Inn::Arrest(true, 1, 2, -.49f) && !Inn::Arrest(true, 1, 0, 2) &&
-	      !Inn::Arrest(true, 0, 0, -std::numeric_limits<float>::infinity()), "normal, rising and invalid velocities");
+	Check(!Space{ true, false }.CanStep(false) && !Space{ false, true }.CanStep(true), "retain merged and exterior isolation");
 	constexpr Space room{ false, true };
 	using Trial = Portal::PreviewPhysics::InnStep;
+	{
+		// R73: dynamic GridBounds covers warm 3x3, cold 12-cell directional grids,
+		// expanded 5x5 persistent scan, and broad prefilter across any worldspace.
+		Trial::GridBounds warmGrid{};
+		for (std::int32_t cx = 5; cx <= 7; ++cx)
+			for (std::int32_t cy = -3; cy <= -1; ++cy)
+				warmGrid.Include(cx, cy);
+		Check(warmGrid.InsideGrid(20480.f, -12288.f) && !warmGrid.InsideGrid(32768.f, -1.f) &&
+		      !warmGrid.InsideGrid(20480.f, 0.f) && !warmGrid.InsideGrid(20479.f, -6000.f),
+		      "dynamic 3x3 grid bounds");
+		Check(warmGrid.InsideExpanded(16384.f, -16384.f) && warmGrid.InsideExpanded(36863.f, 4095.f) &&
+		      !warmGrid.InsideExpanded(16383.f, -6000.f) && !warmGrid.InsideExpanded(36864.f, -6000.f) &&
+		      !warmGrid.InsideExpanded(25000.f, -16385.f) && !warmGrid.InsideExpanded(25000.f, 4096.f) &&
+		      warmGrid.InsideBroad(12288.f, -20480.f) && !warmGrid.InsideBroad(12287.f, -6000.f),
+		      "dynamic expanded 5x5 and broad prefilter bounds");
+		Trial::GridBounds coldGrid = warmGrid;
+		coldGrid.Include(8, -2);
+		Check(coldGrid.InsideGrid(34000.f, -6000.f) && !warmGrid.InsideGrid(34000.f, -6000.f),
+		      "cold forward-extended grid expands dynamic bounds cleanly");
+		Trial::GridBounds emptyBounds{};
+		Check(!emptyBounds.InsideGrid(0.f, 0.f) && !warmGrid.InsideGrid(std::numeric_limits<float>::quiet_NaN(), 0.f),
+		      "uninitialized or NaN bounds reject");
+
+		using Support = Trial::StreetSupport;
+		const auto miss = std::numeric_limits<float>::quiet_NaN();
+		Support empty{}, ok{}, bad{};
+		Check(empty.Ready(), "empty rural/nighttime exterior grid (0 actors) admits cleanly");
+		ok.Add(0, 0, -32.f);
+		ok.Add(0, 96, 12.f);
+		auto far = ok;
+		far.Add(0, 0, miss);
+		Check(ok.Ready() && !far.Ready() && far.remoteMiss == 1 && far.unknown == 1 && far.supported == 2,
+		      "low-count unresolved distant foot still vetoes admission");
+		{
+			auto feet = ok;
+			for (float dz : { 12.868f, 13.065914f, 17.115f, 19.217f, 20.f, 20.82f, 22.59f, 23.48f }) {
+				Check(!Support::InRange(dz) && Support::InRange(dz, true), "only a verified fixed body allows a positive offset");
+				feet.Add(42.f, 12.f, dz, true, true);
+			}
+			Check(feet.Ready() && feet.supported == 10 && !feet.high && Support::InRange(-32.f, true) &&
+			      !Support::InRange(24.f, true) && !Support::InRange(24.01f, true) &&
+			      !Support::InRange(12.01f, false) && !Support::InRange(-32.01f, true) &&
+			      !Support::InRange(-48.61f, true) && !Support::InRange(-114.38f, true),
+			      "verified fixed bodies match up=24 ray without relaxing lower bound or unverified ceiling");
+			Support r64{};
+			for (unsigned i = 0; i < 67; ++i) r64.Add(32.f * i, 0.f, i < 21 ? -2.f : miss, i < 16);
+			Trial blocked{};
+			Check(blocked.Arm({ 1, 2, 40.0498924f, 60.f }) && r64.supported == 21 && !r64.localMiss &&
+			      r64.unknown == 46 && r64.remoteMiss == 46 &&
+			      !blocked.TakeStreet({ 1, 2, 40.0498924f, 60.03f }, true, r64) && !blocked.calls,
+			      "R64 missing-floor grid still waits before the first step");
+		}
+		{
+			Check(Support::PreAirSupported(true, 0.977f, -34.307655f, true),
+			      "actor above verified fixed floor qualifies as preAir");
+			Check(Support::PreAirSupported(true, 0.70f, -104.34f, true) &&
+			      Support::PreAirSupported(true, 1.f, -36.29f, true) &&
+			      Support::PreAirSupported(true, 1.f, -56.18f, true),
+			      "Solitude FE11B56C/7E0C2CDA above flat verified floor qualify regardless of state");
+			Check(!Support::PreAirSupported(false, 1.f, -181.86f, false) &&
+			      !Support::PreAirSupported(false, 1.f, -181.86f, true),
+			      "terrain hit never qualifies as preAir");
+			Check(!Support::PreAirSupported(true, 1.f, -40.f, false),
+			      "unverified surface never qualifies as preAir");
+			Check(!Support::PreAirSupported(true, 0.69f, -40.f, true),
+			      "steep surface never qualifies as preAir");
+			Check(!Support::PreAirSupported(true, 1.f, miss, true),
+			      "missing ray never qualifies as preAir");
+			Check(!Support::PreAirSupported(true, 1.f, -32.f, true) &&
+			      !Support::PreAirSupported(true, 1.f, -320.01f, true),
+			      "in-range or too-deep height rejected by preAir");
+			const float floorZ = -2783.66f;
+			Check(Support::SafeDrop(floorZ + 104.34f, floorZ, true, floorZ) &&
+			      Support::SafeDrop(floorZ + 104.34f, floorZ - 16.f, true, floorZ) &&
+			      !Support::SafeDrop(floorZ + 104.34f, floorZ - 16.01f, true, floorZ) &&
+			      !Support::SafeDrop(floorZ + 104.34f, floorZ, true, miss) &&
+			      !Support::SafeDrop(floorZ + 104.34f, floorZ, false, floorZ) &&
+			      Support::SafeDrop(floorZ + 47.9f, floorZ, false, floorZ),
+			      "preAir drop guard permits landing on floorZ and blocks tunneling");
+		}
+		bad.Add(-300, 0, -33.f);
+		bad.Add(300, 0, 13.f);
+		bad.Add(miss, 0, 0);
+		Check(bad.checked == 3 && !bad.supported && !bad.Ready() && bad.low == 1 && bad.high == 1 &&
+		      bad.unknown == 1, "out-of-band surfaces and missing data cannot establish support");
+		Check(Support::Paved(true, .70f, -32.f) && Support::Paved(true, 1.f, 12.f) &&
+		      !Support::Paved(false, 1.f, 0.f) && !Support::Paved(true, .69f, 0.f) &&
+		      !Support::Paved(true, 1.f, -111.12f) && !Support::Paved(true, 1.f, -169.01f) &&
+		      !Support::Paved(true, 1.f, miss), "structural layer, slope and local height are all required");
+		{
+			using Body = Trial::StreetBody;
+			const Body candidate{ true, true, true, true, true };
+			Check(candidate.CanAdd(), "borrowed detached fixed collision");
+			for (auto field : { &Body::enabledStat, &Body::held, &Body::borrowed, &Body::fixedStatic, &Body::detached }) {
+				auto excluded = candidate;
+				excluded.*field = false;
+				Check(!excluded.CanAdd(), "never move an unrelated, unborrowed, transparent or attached body");
+			}
+			for (unsigned mask = 0; mask < 16; ++mask)
+				Check(Body::CanRemove(mask & 1, mask & 2, mask & 4, mask & 8) == (mask == 15),
+				      "only remove the same instance added to this preview world");
+		}
+		Trial live{};
+		Check(live.Arm({ 1, 2, 34.303318f, 37.8f }) && !live.TakeStreet({ 1, 2, 34.303318f, 38.f }, true, bad) &&
+		      !live.TakeStreet({ 1, 2, 34.303318f, 38.1f }, false, ok) && live.calls == 0 &&
+		      live.queued == 1 && live.stale == 1, "before first step, missing contacts and pending queue wait independently");
+		for (unsigned total : { 64u, 66u, 69u }) {
+			const unsigned hits = total == 64 ? 9u : 10u;
+			Support replay{};
+			for (unsigned i = 0; i < total; ++i)
+				replay.Add(i * 24.f, 0, i < total - hits ? miss : -2.f);
+			Trial gate{};
+			Check(gate.Arm({ 1, 2, 34.303318f, 37.8f }) &&
+			      replay.checked == total && replay.supported == hits && replay.remoteMiss == total - hits &&
+			      !gate.TakeStreet({ 1, 2, 34.303318f, 38.3f }, true, replay) && !gate.calls,
+			      "Layer 1 pre-first-step still rejects incomplete floor coverage");
+		}
+		{
+			Support clear{};
+			for (unsigned i = 0; i < 64; ++i) clear.Add(i * 24.f, 0, -2.f);
+			Check(live.TakeStreet({ 1, 2, 34.303318f, 38.3f }, true, clear) &&
+			      live.Finish({ 1, 2, 34.353318f, 38.3f }) &&
+			      !live.TakeStreet(live.last, true, clear) && live.calls == 1,
+			      "first step admits full coverage and rejects duplicate host tick");
+			Check(!live.TakeStreet({ 1, 2, live.last.roomEnd, 38.4f }, false, {}) && live.calls == 1,
+			      "Layer 2 still pauses when cell queue is busy");
+			Check(live.TakeStreet({ 1, 2, live.last.roomEnd, 38.5f }, true, far) &&
+			      live.Finish({ 1, 2, live.last.roomEnd + .05f, 38.5f }) && live.calls == 2,
+			      "Layer 2 does not deadlock on a distant needle-ray miss after admission");
+			auto lost = ok;
+			lost.Add(25603.4f, -7596.8f, -36.f, true);
+			Check(live.TakeStreet({ 1, 2, live.last.roomEnd, 38.6f }, true, lost) &&
+			      live.Finish({ 1, 2, live.last.roomEnd + .05f, 38.6f }) && live.calls == 3 && live.forward == 3,
+			      "Layer 2 does not deadlock on a transient local bevel after admission");
+			Check(Support::VerifiedBevel(true, true, -7.76f) && Support::VerifiedBevel(true, true, 23.48f) &&
+			      !Support::VerifiedBevel(false, true, -7.76f) && !Support::VerifiedBevel(true, false, -7.76f) &&
+			      !Support::VerifiedBevel(true, true, -32.01f) && !Support::VerifiedBevel(true, true, 24.f) &&
+			      !Support::VerifiedBevel(true, true, miss),
+			      "verified bevel accepts only in-range fixed STAT and rejects terrain or drops");
+			Check(Support::ResetPeak(false, true, 32.1f) && !Support::ResetPeak(false, true, 32.f) &&
+			      !Support::ResetPeak(false, false, 64.f) && Support::ResetPeak(false, false, 96.1f) &&
+			      !Support::ResetPeak(true, true, 200.f) && !Support::ResetPeak(false, true, miss),
+			      "grounded stair descent resets peak at 32 units while falling or preAir never resets early");
+			Support q1{};
+			for (unsigned i = 0; i < 67; ++i) q1.Add(i * 24.f, 0.f, -2.f);
+			q1.Add(29035.f, -3911.f, miss, false);
+			Support q2 = q1;
+			q2.Add(29100.f, -3911.f, miss, false);
+			Support q3 = q2;
+			q3.Add(29150.f, -3911.f, miss, false);
+			Support qLocalVoid = q1;
+			qLocalVoid.Add(25603.4f, -7596.8f, miss, true);
+			Support qLocalQuirk{};
+			for (unsigned i = 0; i < 67; ++i) qLocalQuirk.Add(i * 24.f, 0.f, -2.f);
+			qLocalQuirk.Add(25603.4f, -7596.8f, -36.f, true);
+			Support qSmallVoid{};
+			for (unsigned i = 0; i < 37; ++i) qSmallVoid.Add(i * 24.f, 0.f, -2.f);
+			qSmallVoid.Add(0.f, 0.f, miss, false);
+			qSmallVoid.Add(0.f, 0.f, miss, false);
+			Support qSmallTown{};
+			for (unsigned i = 0; i < 9; ++i) qSmallTown.Add(i * 24.f, 0.f, -2.f);
+			qSmallTown.Add(0.f, 0.f, -36.f, true);
+			Support qSmallTownVoid{};
+			for (unsigned i = 0; i < 9; ++i) qSmallTownVoid.Add(i * 24.f, 0.f, -2.f);
+			qSmallTownVoid.Add(0.f, 0.f, miss, false);
+			Check(q1.Ready() && q2.Ready() && !q3.Ready() && !qLocalVoid.Ready() && qLocalQuirk.Ready() &&
+			      !qSmallVoid.Ready() && qSmallTown.Ready() && !qSmallTownVoid.Ready(),
+			      "universal Layer 1 quorum blocks doorway voids and missing-floor grids while tolerating 1-2 quirks");
+			Trial warm{};
+			Check(warm.Arm({ 1, 2, 10.f, 20.f }) && warm.TakeStreet({ 1, 2, 10.f, 20.05f }, true, q1, true) &&
+			      warm.Finish({ 1, 2, 10.05f, 20.05f }), "unbounded stepping admits quorum");
+			warm.calls = 1500;
+			Check(warm.TakeStreet({ 1, 2, 10.05f, 20.1f }, true, {}, true) &&
+			      warm.Finish({ 1, 2, 10.1f, 20.1f }) && warm.calls == 1501 &&
+			      !warm.TakeStreet({ 1, 2, 10.1f, 20.15f }, true, {}, false) && warm.stop != nullptr,
+			      "unbounded stepping runs past 1500 while bounded call still stops on budget");
+			Check(Support::LedgeDropSupported(false, 47.4f, true, 0.963f, -101.0f, true, -2584.37f, -2655.51f) &&
+			      Support::LedgeDropSupported(false, 18.0f, true, 0.99f, 2.0f, true, -2584.0f, -2644.0f) &&
+			      !Support::LedgeDropSupported(true, 47.4f, true, 0.963f, -101.0f, true, -2584.37f, -2655.51f) &&
+			      !Support::LedgeDropSupported(false, 0.5f, true, 0.963f, -101.0f, true, -2584.37f, -2655.51f) &&
+			      !Support::LedgeDropSupported(false, 47.4f, false, 0.963f, -101.0f, true, -2584.37f, -2655.51f) &&
+			      !Support::LedgeDropSupported(false, 47.4f, true, 0.963f, -101.0f, false, -2584.37f, -2655.51f) &&
+			      !Support::LedgeDropSupported(false, 47.4f, true, 0.50f, -101.0f, true, -2584.37f, -2655.51f) &&
+			      !Support::LedgeDropSupported(false, 47.4f, true, 0.963f, -200.0f, true, -2584.37f, -2655.51f) &&
+			      !Support::LedgeDropSupported(false, 47.4f, true, 0.963f, -260.0f, true, -2584.37f, -2655.51f) &&
+			      !Support::LedgeDropSupported(false, 47.4f, true, 0.963f, 25.0f, true, -2584.37f, -2655.51f) &&
+			      !Support::LedgeDropSupported(false, 47.4f, true, 0.963f, miss, true, -2584.37f, -2655.51f),
+			      "LedgeDropSupported accepts verified fixed terrace drops <=256 and rejects chained/vertical/terrain/steep/cliff/NaN drops");
+		}
+		Check(Support::AcrossEdge(miss, -6.f, 6.f) == 0.f, "paired contacts across a seam");
+		Check(!Support::InRange(Support::AcrossEdge(miss, -7.f, 6.f)) &&
+		      !Support::InRange(Support::AcrossEdge(miss, miss, 1.f)) &&
+		      !Support::InRange(Support::AcrossEdge(-34.f, 0.f, 0.f)), "edge needs both contacts and cannot mask a drop");
+		Check(!Support::SafeHeight(-3393.20f, -3504.32f) && !Support::SafeHeight(-3268.57f, -3437.58f),
+		      "both R62 drops remain stop conditions");
+		Check(Support::SafeHeight(100.f, 52.1f) && !Support::SafeHeight(100.f, 52.f) &&
+		      !Support::SafeHeight(std::numeric_limits<float>::infinity(), 0.f) &&
+		      !Support::SafeHeight(0.f, std::numeric_limits<float>::quiet_NaN()), "drop or invalid sample");
+	}
 	{
 		using namespace Portal::VerticalDoor;
 		const End wood{ 0x29CB0, "Architecture\\Farmhouse\\FarmhouseLDoor01.nif", 96, 15, 181 };
@@ -140,19 +305,6 @@ int main()
 		Check(!Skip(true, End{ 0xE74F6, "ShipKatariahDoorLoad01.nif", 172, 19, 172 }, wood),
 		      "ship door load is not vertical");
 	}
-	constexpr Trial::Route front{ true, Inn::street, WhiterunTest::inn, WhiterunTest::front, 0x16072, 0x252C7 };
-	Check(front.Matches(room), "R51 street to Bannered Mare");
-	for (auto other : { Space{ true, false }, Space{ true, true }, Space{ false, false } })
-		Check(!front.Matches(other), "no exterior or inconsistent room");
-	for (auto field : { &Trial::Route::from, &Trial::Route::to, &Trial::Route::door,
-	                   &Trial::Route::peer, &Trial::Route::base }) {
-		auto wrong = front;
-		wrong.*field = 0x16073u;
-		Check(!wrong.Matches(room), "only the exact door, peer, base, room and world");
-	}
-	auto off = front;
-	off.enabled = false;
-	Check(!off.Matches(room), "opt out");
 	Trial trial{};
 	using Worlds = Trial::Worlds;
 	constexpr Worlds initialWorlds{ 10, 20, 55.f, 62.f };
@@ -223,7 +375,9 @@ int main()
 	      !trial.Take(now, true, true) && trial.same == 1, "no progress stops trial");
 	Check(trial.Arm(initialWorlds), "can rearm after stopped trial");
 	trial.calls = 1500;
-	Check(!trial.Take(now, true, true) && trial.stop, "budget ends this view");
+	Check(trial.Take(now, true, true, true, true) && trial.Finish({ 10, 20, 55.05f, 63.f }) && trial.calls == 1501 &&
+	      !trial.Take({ 10, 20, 55.05f, 64.f }, true, true, true, false) && trial.stop,
+	      "unbounded room stepping runs past 1500 while bounded call still stops on budget");
 	LooseTrack item{ 1, 2 };
 	Check(LooseTrack::Travel(item.data, {1, 1, 1, true}) < 0 &&
 	      Near(LooseTrack::Travel(item.data, {1, 1, 65, true}), 64) &&

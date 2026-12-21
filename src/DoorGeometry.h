@@ -76,7 +76,6 @@ namespace Portal::DoorGeometry
 
 	void TickPendingLinkedRestore(RE::PlayerCharacter* a_player, float a_dtSec);
 	void ClearPendingLinkedRestore();
-	void ObserveInnExit(RE::TESObjectREFR* door, const char* event);
 
 	[[nodiscard]] bool                    IsOpenOrOpening() noexcept;
 	[[nodiscard]] bool                    IsClosing() noexcept;

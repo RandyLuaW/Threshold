@@ -802,9 +802,6 @@ namespace Portal::DoorGeometry
 				const float                    raw = s_t.get() ? *s_t.get() : 0.0f;
 				return (std::isfinite(raw) && raw > 0.0f) ? raw : 0.0f;
 			}();
-			const bool observe = doorID == PreviewPhysics::Inn::exitDoor && Config::Get().traceInnDoor;
-			const auto leaves = g_pendingLinked.culledObjects.size();
-			unsigned restoredVis{}, hidden{};
 			for (const auto& c : g_pendingLinked.culledObjects) {
 				if (c.obj) {
 					c.obj->SetAppCulled(c.wasCulled);
@@ -815,30 +812,11 @@ namespace Portal::DoorGeometry
 					WalkSubtree(c.obj.get(), [](RE::NiAVObject* a_o) {
 						a_o->previousWorld = a_o->world;
 					});
-					if (observe) {
-						const bool culled = c.obj->GetAppCulled();
-						hidden += culled;
-						restoredVis += culled == c.wasCulled && c.obj->parent;
-					}
 				}
 			}
 			g_pendingLinked.culledObjects.clear();
 			for (const auto& col : g_pendingLinked.collisions) {
 				RestoreCollisionEntry(col, attachedWorld);
-			}
-			if (observe) {
-				const auto* expected = attachedWorld ? attachedWorld->referencedObject.get() : nullptr;
-				unsigned removed{}, restored{};
-				for (const auto& col : g_pendingLinked.collisions) {
-					if (!col.removedFromWorld) continue;
-					++removed;
-					const auto* body = col.body ? static_cast<const RE::hkpWorldObject*>(col.body->referencedObject.get()) : nullptr;
-					if (body && expected && body->world == expected) ++restored;
-				}
-				logger::info("[InnDoor] restore door={:08X} reason={} delay={:.3f} removed={} restored={} world={} "
-				             "objects={} restoredVis={} hidden={}",
-					doorID, a_reason, g_pendingLinked.elapsedSec, removed, restored, expected != nullptr, leaves, restoredVis, hidden);
-				if (auto log = spdlog::default_logger()) log->flush();
 			}
 			g_pendingLinked.collisions.clear();
 			g_pendingLinked.active = false;
@@ -888,9 +866,8 @@ namespace Portal::DoorGeometry
 				}
 			});
 			const auto& cfg = Config::Get();
-			const bool keep = PreviewPhysics::WhiterunTest::KeepManager(cfg.keepInnDoorManager,
-				g_door.sourceDoorID, g_door.linkedDoorID, base, g_door.tracks.size(),
-				g_door.frozenControllers.size(), managers, writers, cfg.keepInnExitManager);
+			const bool keep = PreviewPhysics::KeepDoubleLeafManager(
+				g_door.tracks.size(), g_door.frozenControllers.size(), managers, writers);
 			// An NPC may start a native sequence during the preview. The manager
 			// must stay out of both the per-frame freeze and the final restore.
 			// The leaf writer still stays frozen to protect the open pose.
@@ -900,14 +877,9 @@ namespace Portal::DoorGeometry
 				});
 			}
 			for (auto& c : g_door.frozenControllers) c.ctrl->flags.reset(RE::NiTimeController::Flag::kActive);
-			if ((cfg.verboseLog || cfg.traceInnDoor) && (g_door.sourceDoorID == PreviewPhysics::WhiterunTest::front ||
-			    g_door.sourceDoorID == PreviewPhysics::Inn::exitDoor)) {
-				logger::info("[InnSequence] begin door={:08X} peer={:08X} base={:08X} keep={} managers={} writers={} frozen={}",
-					g_door.sourceDoorID, g_door.linkedDoorID, base, keep, managers, writers, g_door.frozenControllers.size());
-			}
 			if (cfg.verboseLog) {
-				logger::info("[DoorGeo] Froze {} controller(s) on door 0x{:08X} (managers={} transform={} other={})",
-					g_door.frozenControllers.size(), g_door.sourceDoorID, managers - unsigned(keep), transforms, others);
+				logger::info("[DoorGeo] Froze {} controller(s) on door 0x{:08X} (base=0x{:08X} keepMgr={} managers={} writers={} transform={} other={})",
+					g_door.frozenControllers.size(), g_door.sourceDoorID, base, keep, managers - unsigned(keep), writers, transforms, others);
 			}
 		}
 
@@ -1372,11 +1344,10 @@ namespace Portal::DoorGeometry
 			return m;
 		}
 		const auto& cfg = Config::Get();
-		const bool trace = cfg.traceFrameClip;
 		const bool trial = cfg.riverwoodFrame && REL::Module::get().version() == REL::Version{ 1, 5, 97, 0 } &&
 		                   FrameClip::Trader(a_sourceDoor->GetFormID(), a_linkedDoor->GetFormID());
 		DoorwayAperture frameSrc{}, frameDst{};
-		auto apSrc = ComputeAperture(a_sourceDoor, a_linkedDoor, (trace || trial) ? &frameSrc : nullptr);
+		auto apSrc = ComputeAperture(a_sourceDoor, a_linkedDoor, trial ? &frameSrc : nullptr);
 		if (!apSrc.valid) {
 			return m;
 		}
@@ -1402,7 +1373,7 @@ namespace Portal::DoorGeometry
 			std::vector<RE::NiPoint3> pts;
 			const bool raw = CollectAperturePoints(linked3D, pts);
 			FillAperture(linked3D, pts, destInward, a_linkedDoor, apDst);
-			if (trace || trial) frameDst = ObserveFrame(linked3D, pts, apDst, raw);
+			if (trial) frameDst = ObserveFrame(linked3D, pts, apDst, raw);
 		}
 		if (!apDst.valid) {
 			apDst.center = a_linkedDoor->GetPosition() + RE::NiPoint3{ 0.0f, 0.0f, apSrc.halfHeight };
@@ -1412,7 +1383,7 @@ namespace Portal::DoorGeometry
 
 		m.sourceDoorID = a_sourceDoor->GetFormID();
 		m.linkedDoorID = a_linkedDoor->GetFormID();
-		if (trace || trial) {
+		if (trial) {
 			const auto markerValid = [](RE::TESObjectREFR* from, RE::TESObjectREFR* to) {
 				auto* tp = from->extraList.GetByType<RE::ExtraTeleport>();
 				if (!tp || !tp->teleportData || tp->teleportData->linkedDoor.get().get() != to) return false;
@@ -1427,50 +1398,9 @@ namespace Portal::DoorGeometry
 				return FrameClip::TraderFace(face.halfWidth, face.halfDepth, std::hypot(off.x, off.y),
 					old.inward.x * face.inward.x + old.inward.y * face.inward.y);
 			};
-			const bool applied = trial && paired && fits(apSrc, frameSrc) && fits(apDst, frameDst);
-			const auto yaw = [](const DoorwayAperture& src, const DoorwayAperture& dst) {
-				return std::atan2(dst.inward.x, dst.inward.y) - std::atan2(src.inward.x, src.inward.y);
-			};
-			const auto degrees = [](float a) { return std::remainder(a * (180.f / 3.14159265f), 360.f); };
-			const float markerYaw = yaw(apSrc, apDst);
-			const float frameYaw = paired ? yaw(frameSrc, frameDst) : markerYaw;
-			if (trace) {
-				const auto report = [](RE::FormID id, const DoorwayAperture& live, const DoorwayAperture& frame) {
-					logger::info("[FrameAxis] id={:08X} valid={} marker=({:.4f},{:.4f}) halfWD=({:.2f},{:.2f}) "
-						"normal=({:.4f},{:.4f}) frameWD=({:.2f},{:.2f}) shiftXY=({:.2f},{:.2f})",
-						id, frame.valid, live.inward.x, live.inward.y, live.halfWidth, live.halfDepth,
-						frame.valid ? frame.inward.x : 0.f, frame.valid ? frame.inward.y : 0.f,
-						frame.valid ? frame.halfWidth : 0.f, frame.valid ? frame.halfDepth : 0.f,
-						frame.valid ? frame.center.x - live.center.x : 0.f, frame.valid ? frame.center.y - live.center.y : 0.f);
-				};
-				report(m.sourceDoorID, apSrc, frameSrc);
-				report(m.linkedDoorID, apDst, frameDst);
-			}
-			// Commit both ends together before deriving the crossing, clip and
-			// inverse preview. The comparison always describes the OTHER path.
-			if (applied) {
+			if (paired && fits(apSrc, frameSrc) && fits(apDst, frameDst)) {
 				std::swap(apSrc, frameSrc);
 				std::swap(apDst, frameDst);
-			}
-			const float live = applied ? frameYaw : markerYaw;
-			const float alternative = applied ? markerYaw : frameYaw;
-			if (trace) {
-				auto& probe = m.probe;
-				probe.door = m.sourceDoorID;
-				probe.paired = paired;
-				if (paired) {
-					probe.normal = { frameSrc.inward.x, frameSrc.inward.y };
-					probe.center = { frameSrc.center.x, frameSrc.center.y };
-					probe.oldCenter = { apSrc.center.x, apSrc.center.y };
-					probe.halfWidth = frameSrc.halfWidth;
-					probe.SetDelta(live, alternative, { apDst.center.x - frameDst.center.x, apDst.center.y - frameDst.center.y });
-				}
-			}
-			if (trace || cfg.verboseLog) {
-				logger::info("[FramePair] door={:08X} linked={:08X} markers={} paired={} liveDeg={:.3f} proposedDeg={:.3f} "
-					"diffDeg={:.3f} applied={} markerDeg={:.3f} frameDeg={:.3f}",
-					m.sourceDoorID, m.linkedDoorID, markers, paired, degrees(live), degrees(alternative),
-					degrees(alternative - live), applied, degrees(markerYaw), degrees(frameYaw));
 			}
 		}
 
@@ -1810,42 +1740,6 @@ namespace Portal::DoorGeometry
 			logger::info("[DoorGeo] Reasserted SetAppCulled(true) on {} linked door object(s) (door 0x{:08X})",
 				reHidden, g_pendingLinked.linkedDoorID);
 		}
-	}
-
-	void ObserveInnExit(RE::TESObjectREFR* door, const char* event)
-	{
-		if (!door || door->GetFormID() != PreviewPhysics::Inn::exitDoor || door->IsDeleted()) return;
-		auto* root = door->Get3D(false);
-		auto* mgr = root ? FindControllerManager(root) : nullptr;
-		const auto* opening = mgr ? mgr->GetSequenceByName("Open") : nullptr;
-		const auto* closing = mgr ? mgr->GetSequenceByName("Close") : nullptr;
-		const auto state = [](const RE::NiControllerSequence* seq) {
-			return seq ? static_cast<int>(seq->state.get()) : -1;
-		};
-		const auto scaled = [](const RE::NiControllerSequence* seq) {
-			return seq && std::isfinite(seq->lastScaledTime) && seq->lastScaledTime > kInvalidSentinel ?
-				seq->lastScaledTime : std::numeric_limits<float>::quiet_NaN();
-		};
-		auto* host = AttachedWorldOfDoor(door->GetFormID());
-		const auto* expected = host ? host->referencedObject.get() : nullptr;
-		unsigned objects{}, active{}, inHost{};
-		if (root) WalkSubtree(root, [&](RE::NiAVObject* obj) {
-			auto* col = obj->collisionObject.get();
-			auto* bhk = col ? netimmerse_cast<RE::bhkNiCollisionObject*>(col) : nullptr;
-			if (!bhk) return;
-			++objects;
-			if (bhk->flags.any(RE::bhkNiCollisionObject::Flag::kActive)) ++active;
-			const auto* body = bhk->body ? static_cast<const RE::hkpWorldObject*>(bhk->body->referencedObject.get()) : nullptr;
-			if (body && expected && body->world == expected) ++inHost;
-		});
-		logger::info("[InnSequence] event={} door={:08X} native={} manager={} open={} openTime={} close={} closeTime={} pendingRef={} interaction={} "
-		             "model={} hidden={} collision={} objects={} active={} inHost={} deferred={}",
-			event, door->GetFormID(), root ? int(RE::BGSOpenCloseForm::GetOpenState(door)) : -1,
-			mgr ? int(mgr->flags.any(RE::NiTimeController::Flag::kActive)) : -1,
-			state(opening), scaled(opening), state(closing), scaled(closing),
-			door->extraList.HasType(RE::ExtraDataType::kOpenCloseActivateRef),
-			door->extraList.HasType(RE::ExtraDataType::kInteraction), root != nullptr, root && root->GetAppCulled(),
-			door->HasCollision(), objects, active, inHost, g_pendingLinked.linkedDoorID == door->GetFormID());
 	}
 
 	void TickPendingLinkedRestore(RE::PlayerCharacter* a_player, float a_dtSec)

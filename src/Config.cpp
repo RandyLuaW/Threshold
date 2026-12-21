@@ -1,15 +1,14 @@
 #include "Config.h"
 
 #include <spdlog/spdlog.h>
-#include <atomic>
-#include <cmath>
-#include <mutex>
-
 #include <algorithm>
+#include <atomic>
 #include <cctype>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <string>
 
 namespace logger = spdlog;
@@ -60,7 +59,7 @@ namespace Portal::Config
 			if (s.empty()) {
 				return a_fallback;
 			}
-			char*      end = nullptr;
+			char*       end = nullptr;
 			const float v = std::strtof(s.c_str(), &end);
 			if (end == s.c_str() || !std::isfinite(v)) {
 				return a_fallback;
@@ -86,7 +85,7 @@ namespace Portal::Config
 	bool Parse(std::istream& in, Settings& out)
 	{
 		out = {};
-		bool first = true;
+		bool        first = true;
 		std::string section;
 		std::string line;
 		while (std::getline(in, line)) {
@@ -113,56 +112,30 @@ namespace Portal::Config
 			if (section == "general") {
 				if (key == "benabled") {
 					out.enabled = ParseBool(val, out.enabled);
-				} else if (key == "briverwoodframe") {
-					out.riverwoodFrame = ParseBool(val, false);
-				} else if (key == "binngrounding") {
-					out.innGrounding = ParseBool(val, false);
-				} else if (key == "btraceinngrounding") {
-					out.traceInnGrounding = ParseBool(val, false);
-				} else if (key == "btraceframeclip") {
-					out.traceFrameClip = ParseBool(val, out.traceFrameClip);
 				} else if (key == "bverboselog") {
 					out.verboseLog = ParseBool(val, out.verboseLog);
-				} else if (key == "btraceinterioractors") {
-					out.traceInteriorActors = ParseBool(val, out.traceInteriorActors);
 				} else if (key == "bopenshaders227") {
 					out.openShaders227 = ParseBool(val, out.openShaders227);
 				} else if (key == "bdialweatherpreview") {
 					out.dialWeatherPreview = ParseBool(val, out.dialWeatherPreview);
-				} else if (key == "btracedoorweather") {
-					out.traceDoorWeather = ParseBool(val, out.traceDoorWeather);
 				} else if (key == "bgpumotionprobe") {
 					out.gpuMotionProbe = ParseBool(val, out.gpuMotionProbe);
-				} else if (key == "bworldmotionfallback") {
-					out.worldMotionFallback = ParseBool(val, out.worldMotionFallback);
-				} else if (key == "bsparsemotiontraversal") {
-					out.sparseMotionTraversal = ParseBool(val, out.sparseMotionTraversal);
-				} else if (key == "brecovercoldstatics") {
-					out.recoverColdStatics = ParseBool(val, out.recoverColdStatics);
-				} else if (key == "brecoverborrowedmodels") {
-					out.recoverBorrowedModels = ParseBool(val, out.recoverBorrowedModels);
-				} else if (key == "brecovercoldtrees") {
-					out.recoverColdTrees = ParseBool(val, out.recoverColdTrees);
-				} else if (key == "brecovercoldwateractivators") {
-					out.recoverColdWaterActivators = ParseBool(val, out.recoverColdWaterActivators);
 				}
 			} else if (section == "preattach") {
 				if (key == "bintentpreattach") {
 					out.intentPreAttach = ParseBool(val, out.intentPreAttach);
-				} else if (key == "bstepinnfrontpreview") {
-					out.stepInnFrontPreview = ParseBool(val, false);
-				} else if (key == "bfullroomphysics") {
-					out.fullRoomPhysics = ParseBool(val, false);
-				} else if (key == "bkeepinnexitmanager") {
-					out.keepInnExitManager = ParseBool(val, false);
-				} else if (key == "btraceinndoor") {
-					out.traceInnDoor = ParseBool(val, false);
+				} else if (key == "ballowexteriortointerior") {
+					out.allowExteriorToInterior = ParseBool(val, out.allowExteriorToInterior);
+				} else if (key == "ballowinteriortointerior") {
+					out.allowInteriorToInterior = ParseBool(val, out.allowInteriorToInterior);
+				} else if (key == "ballowinteriortoexterior") {
+					out.allowInteriorToExterior = ParseBool(val, out.allowInteriorToExterior);
+				} else if (key == "ballowcitygates") {
+					out.allowCityGates = ParseBool(val, out.allowCityGates);
 				} else if (key == "bskipverticaldoors") {
-					out.skipVerticalDoors = ParseBool(val, false);
-				} else if (key == "bkeepinndoormanager") {
-					out.keepInnDoorManager = ParseBool(val, out.keepInnDoorManager);
-				} else if (key == "bskiparcadiawithassetdoctor") {
-					out.skipArcadiaWithAssetDoctor = ParseBool(val, out.skipArcadiaWithAssetDoctor);
+					out.skipVerticalDoors = ParseBool(val, out.skipVerticalDoors);
+				} else if (key == "bhandoverexterior") {
+					out.handOverExterior = ParseBool(val, out.handOverExterior);
 				} else if (key == "fpreattachdistance") {
 					out.preAttachDistance = ParseFloat(val, out.preAttachDistance, 64.0f, 1200.0f);
 				} else if (key == "fdetachdistance") {
@@ -173,44 +146,14 @@ namespace Portal::Config
 					out.preAttachHoldSec = ParseFloat(val, out.preAttachHoldSec, 0.0f, 2.0f);
 				} else if (key == "fcandidatesettlesec") {
 					out.candidateSettleSec = ParseFloat(val, out.candidateSettleSec, 0.0f, 5.0f);
-				} else if (key == "brestoresweptwater") {
-					out.restoreSweptWater = ParseBool(val, out.restoreSweptWater);
-				} else if (key == "bdefercoldwater") {
-					out.deferColdWater = ParseBool(val, out.deferColdWater);
-				} else if (key == "bbufferswitchpress") {
-					out.bufferSwitchPress = ParseBool(val, out.bufferSwitchPress);
-				} else if (key == "breturndoorgaze") {
-					out.returnDoorGaze = ParseBool(val, out.returnDoorGaze);
-				} else if (key == "bexteriorswitchdebounce") {
-					out.exteriorSwitchDebounce = ParseBool(val, out.exteriorSwitchDebounce);
 				} else if (key == "freadyquietsec") {
 					out.readyQuietSec = ParseFloat(val, out.readyQuietSec, 0.05f, 3.0f);
 				} else if (key == "fstucktimeoutsec") {
 					out.stuckTimeoutSec = ParseFloat(val, out.stuckTimeoutSec, 1.0f, 15.0f);
-				} else if (key == "ballowexteriortointerior") {
-					out.allowExteriorToInterior = ParseBool(val, out.allowExteriorToInterior);
-				} else if (key == "ballowinteriortointerior") {
-					out.allowInteriorToInterior = ParseBool(val, out.allowInteriorToInterior);
-				} else if (key == "ballowinteriortoexterior") {
-					out.allowInteriorToExterior = ParseBool(val, out.allowInteriorToExterior);
-				} else if (key == "bcitygatevisibleslots") {
-					out.cityGateVisibleSlots = ParseBool(val, out.cityGateVisibleSlots);
-				} else if (key == "bcitygatedistantlod") {
-					out.cityGateDistantLOD = ParseBool(val, out.cityGateDistantLOD);
-				} else if (key == "bwhiterungategroundalign") {
-					out.whiterunGateGroundAlign = ParseBool(val, out.whiterunGateGroundAlign);
-				} else if (key == "brecovercoldcitygates") {
-					out.recoverColdCityGates = ParseBool(val, out.recoverColdCityGates);
-				} else if (key == "brecovercitygatefallback") {
-					out.recoverCityGateFallback = ParseBool(val, out.recoverCityGateFallback);
-				} else if (key == "ballowcitygates") {
-					out.allowCityGates = ParseBool(val, out.allowCityGates);
 				} else if (key == "fexteriorpreattachdistance") {
 					out.exteriorPreAttachDistance = ParseFloat(val, out.exteriorPreAttachDistance, 128.0f, 4000.0f);
 				} else if (key == "fexteriordetachdistance") {
 					out.exteriorDetachDistance = ParseFloat(val, out.exteriorDetachDistance, 256.0f, 5000.0f);
-				} else if (key == "bhandoverexterior") {
-					out.handOverExterior = ParseBool(val, out.handOverExterior);
 				}
 			} else if (section == "travel") {
 				if (key == "bskipwaitforloads") {
@@ -233,6 +176,8 @@ namespace Portal::Config
 			} else if (section == "portalm2") {
 				if (key == "benablelivedoorway") {
 					out.enableLiveDoorway = ParseBool(val, out.enableLiveDoorway);
+				} else if (key == "bpreviewphysics") {
+					out.previewPhysics = ParseBool(val, out.previewPhysics);
 				} else if (key == "bnativeclipmask") {
 					out.nativeClipMask = ParseBool(val, out.nativeClipMask);
 				} else if (key == "broomcullbypass") {
@@ -241,10 +186,6 @@ namespace Portal::Config
 					out.animateMergedRefs = ParseBool(val, out.animateMergedRefs);
 				} else if (key == "bshowmergedactors") {
 					out.showMergedActors = ParseBool(val, out.showMergedActors);
-				} else if (key == "binterioractorpreviewcull") {
-					out.interiorActorPreviewCull = ParseBool(val, out.interiorActorPreviewCull);
-				} else if (key == "binterioractoraperture") {
-					out.interiorActorAperture = ParseBool(val, out.interiorActorAperture);
 				} else if (key == "bshowexteriorsky") {
 					out.showExteriorSky = ParseBool(val, out.showExteriorSky);
 				} else if (key == "bshowexteriorlod") {
@@ -253,8 +194,6 @@ namespace Portal::Config
 					out.exteriorLightingSwap = ParseBool(val, out.exteriorLightingSwap);
 				} else if (key == "bdoorwayskybackdrop") {
 					out.doorwaySkyBackdrop = ParseBool(val, out.doorwaySkyBackdrop);
-				} else if (key == "bstepexteriorhavok") {
-					out.requestedExteriorStep = ParseBool(val, out.requestedExteriorStep);
 				} else if (key == "fdooropendurationsec") {
 					out.doorOpenDurationSec = ParseFloat(val, out.doorOpenDurationSec, 0.05f, 3.0f);
 				} else if (key == "fdooropenangledeg") {
@@ -275,8 +214,6 @@ namespace Portal::Config
 			}
 		}
 
-		out.fullRoomPhysics = out.fullRoomPhysics && out.stepInnFrontPreview;
-		if (out.stepInnFrontPreview) out.innGrounding = false;
 		out.requestedDetach = out.detachDistance;
 		out.requestedExteriorDetach = out.exteriorDetachDistance;
 		if (out.detachDistance < out.preAttachDistance + 80.0f) {
@@ -300,7 +237,7 @@ namespace Portal::Config
 		// Render callbacks and the player update can overlap. Refresh the
 		// per-thread copy only after publication, never expose a mutable reference.
 		thread_local std::uint64_t revision{};
-		thread_local Settings view{};
+		thread_local Settings      view{};
 		if (revision != g_revision.load(std::memory_order_acquire)) {
 			std::scoped_lock lock(g_write);
 			view = g_active;
@@ -312,51 +249,30 @@ namespace Portal::Config
 	void Load()
 	{
 		const std::filesystem::path iniPath{ IniPath };
-		std::ifstream in(iniPath);
-		Settings cfg{};
+		std::ifstream               in(iniPath);
+		Settings                    cfg{};
 		if (!in || !Parse(in, cfg)) {
 			logger::warn("[Config] Cannot read {}. Keeping current settings.", iniPath.string());
 			return;
 		}
 		Publish(cfg);
-		logger::info("[InnStep] requested={} fullRoom={}",
-			cfg.stepInnFrontPreview, cfg.fullRoomPhysics);
-		logger::info("[DoorPolicy] riverwoodFrame={} traceFrame={} innGrounding={} traceGround={} keepExitManager={} traceDoor={} skipVertical={}",
-			cfg.riverwoodFrame, cfg.traceFrameClip, cfg.innGrounding, cfg.traceInnGrounding,
-			cfg.keepInnExitManager, cfg.traceInnDoor, cfg.skipVerticalDoors);
-		logger::info("[ExteriorSafety] policy promote=false step={} legacyStep={} keepManager={} skipShop={}",
-			cfg.stepExteriorHavok, cfg.requestedExteriorStep, cfg.keepInnDoorManager, cfg.skipArcadiaWithAssetDoctor);
-		logger::info("[Config] loaded {} (enabled={} intent={} ext2int={} int2int={} int2ext={} live={} gates={} verbose={})",
+		logger::info("[Config] loaded {} (enabled={} intent={} ext2int={} int2int={} int2ext={} live={} previewPhysics={} gates={} skipVertical={} os227={} dialWeather={} verbose={})",
 			iniPath.string(), cfg.enabled, cfg.intentPreAttach,
 			cfg.allowExteriorToInterior, cfg.allowInteriorToInterior, cfg.allowInteriorToExterior,
-			cfg.enableLiveDoorway, cfg.allowCityGates, cfg.verboseLog);
+			cfg.enableLiveDoorway, cfg.previewPhysics, cfg.allowCityGates, cfg.skipVerticalDoors,
+			cfg.openShaders227, cfg.dialWeatherPreview, cfg.verboseLog);
 		if (cfg.verboseLog) {
-			logger::info("[ActorDispatch] enabled={} show={} clip={} aperture5={}", cfg.interiorActorPreviewCull, cfg.showMergedActors, cfg.nativeClipMask, cfg.interiorActorAperture);
-			logger::info("[ActorPreview] enabled={} verbose={} gpu={}", cfg.traceInteriorActors, cfg.verboseLog, cfg.gpuMotionProbe);
-			logger::info("[Config] detail (dist={:.0f}/{:.0f} extDist={:.0f}/{:.0f} dot>={:.2f} hold={:.2f}s settle={:.2f}s quiet={:.2f}s handExt={} skipAutosave={} shieldLF={} M2[clip={} roomCull={} anim={} actors={} extSky={} extLOD={} extLight={} skyBackdrop={} extHavok={} open={:.2f}s swing={:.0f}deg/keepVanilla>={:.0f}deg cross={:.1f} cooldown={:.2f}s autoFallbackClip={} ratio={:.2f} windows={}])",
+			logger::info("[Config] detail (dist={:.0f}/{:.0f} extDist={:.0f}/{:.0f} dot>={:.2f} hold={:.2f}s settle={:.2f}s quiet={:.2f}s handExt={} skipAutosave={} shieldLF={} gpuProbe={} M2[clip={} roomCull={} anim={} actors={} extSky={} extLOD={} extLight={} skyBackdrop={} open={:.2f}s swing={:.0f}deg/keepVanilla>={:.0f}deg cross={:.1f} cooldown={:.2f}s autoFallbackClip={} ratio={:.2f} windows={}])",
 				cfg.preAttachDistance, cfg.detachDistance,
 				cfg.exteriorPreAttachDistance, cfg.exteriorDetachDistance,
 				cfg.preAttachMinDot, cfg.preAttachHoldSec, cfg.candidateSettleSec, cfg.readyQuietSec,
-				cfg.handOverExterior, cfg.skipAutosave, cfg.shieldWithLoadingFlow,
+				cfg.handOverExterior, cfg.skipAutosave, cfg.shieldWithLoadingFlow, cfg.gpuMotionProbe,
 				cfg.nativeClipMask, cfg.roomCullBypass,
 				cfg.animateMergedRefs, cfg.showMergedActors, cfg.showExteriorSky,
-				cfg.showExteriorLOD, cfg.exteriorLightingSwap, cfg.doorwaySkyBackdrop, cfg.stepExteriorHavok,
+				cfg.showExteriorLOD, cfg.exteriorLightingSwap, cfg.doorwaySkyBackdrop,
 				cfg.doorOpenDurationSec, cfg.doorOpenAngleDeg, cfg.doorVanillaKeepDeg,
-				cfg.crossThreshold,
-				cfg.toggleCooldownSec, cfg.autoFallbackClipMask,
+				cfg.crossThreshold, cfg.toggleCooldownSec, cfg.autoFallbackClipMask,
 				cfg.clipAutoFallbackRatio, cfg.clipAutoFallbackWindows);
-			logger::info("[Temporal] worldMotionFallback={} exteriorSwitchDebounce={} gpuMotionProbe={} sparseMotionTraversal={} recoverColdStatics={} recoverColdTrees={} recoverColdWaterActivators={} returnDoorGaze={} deferColdWater={} bufferSwitchPress={} restoreSweptWater={}",
-				cfg.worldMotionFallback, cfg.exteriorSwitchDebounce, cfg.gpuMotionProbe,
-				cfg.sparseMotionTraversal, cfg.recoverColdStatics,
-				cfg.recoverColdTrees, cfg.recoverColdWaterActivators, cfg.returnDoorGaze,
-				cfg.deferColdWater, cfg.bufferSwitchPress, cfg.restoreSweptWater);
-			logger::info("[CityGate] enabled={}", cfg.allowCityGates);
-			logger::info("[GateFallback] enabled={}", cfg.enabled && cfg.allowCityGates && cfg.recoverCityGateFallback);
-			logger::info("[BorrowedModel] enabled={}", cfg.enabled && cfg.recoverBorrowedModels);
-			logger::info("[GateGround] enabled={}", cfg.allowCityGates && cfg.whiterunGateGroundAlign);
-			logger::info("[GateSlots] enabled={} distant={}", cfg.allowCityGates && cfg.cityGateVisibleSlots,
-				cfg.allowCityGates && cfg.cityGateDistantLOD && cfg.showExteriorLOD);
-			logger::info("[GateModel] enabled={} trace={}", cfg.allowCityGates && cfg.recoverColdCityGates, cfg.verboseLog);
 		}
 	}
 }

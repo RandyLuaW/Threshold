@@ -71,9 +71,11 @@ namespace Portal::WeatherPreview
 	{
 		if (ready.load(std::memory_order_acquire)) return;
 		const auto cfg = Config::Get();
-		const auto* status = cfg.dialWeatherPreview || cfg.traceDoorWeather ? Load() : "off";
-		SKSE::log::info("[DoorWeather] init preview={} trace={} map={} pairs={}",
-			cfg.dialWeatherPreview, cfg.traceDoorWeather, status, ready.load() ? kCount : 0);
+		const auto* status = cfg.dialWeatherPreview || cfg.verboseLog ? Load() : "off";
+		if (cfg.verboseLog) {
+			SKSE::log::info("[DoorWeather] init preview={} map={} pairs={}",
+				cfg.dialWeatherPreview, status, ready.load() ? kCount : 0);
+		}
 	}
 
 	const Lighting* Find(RE::FormID host) noexcept
@@ -95,7 +97,7 @@ namespace Portal::WeatherPreview
 	void Start(RE::PlayerCharacter* player, std::uint32_t view, RE::FormID door, RE::FormID dest)
 	{
 		Cancel();
-		if (!player || !door || !dest || !Config::Get().traceDoorWeather) return;
+		if (!player || !door || !dest || !Config::Get().verboseLog) return;
 		trace = { ++serial, view, door, dest };
 		Sample(player, "before");
 	}
@@ -114,7 +116,7 @@ namespace Portal::WeatherPreview
 		if (!trace.trip || trace.start == Clock::time_point{}) return;
 		const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - trace.start).count();
 		auto* cell = player ? player->GetParentCell() : nullptr;
-		if (!cell || cell->GetFormID() != trace.dest || !Config::Get().traceDoorWeather) {
+		if (!cell || cell->GetFormID() != trace.dest || !Config::Get().verboseLog) {
 			Cancel();
 			return;
 		}

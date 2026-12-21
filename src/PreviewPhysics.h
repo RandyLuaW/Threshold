@@ -6,88 +6,30 @@
 
 namespace Portal::PreviewPhysics
 {
-	// Match Skyrim.esm cells for routing and the exact door pair for animation.
-	struct WhiterunTest
+	// Structural check for double-leaf doors whose native NiControllerManager must
+	// stay active (so NPCs traversing the open doorway can drive native sequences)
+	// while the leaf writer stays frozen to hold the open pose.
+	[[nodiscard]] constexpr bool KeepDoubleLeafManager(
+		std::size_t leaves, std::size_t controllers, unsigned managers, unsigned writers) noexcept
 	{
-		static constexpr std::uint32_t inn = 0x0001605E;
-		static constexpr std::uint32_t shop = 0x000165B6;
-		static constexpr std::uint32_t front = 0x0001A6F4;
-		bool skipShop, assetDoctor;
+		return leaves == 2 && controllers == 2 && managers == 1 && writers == 1;
+	}
 
-		[[nodiscard]] static constexpr bool KeepManager(bool enabled, std::uint32_t source,
-			std::uint32_t linked, std::uint32_t base, std::size_t leaves, std::size_t controllers,
-			unsigned managers, unsigned writers, bool exitEnabled = false) noexcept
-		{
-			const bool match = (enabled && source == front && linked == 0x00016072) ||
-			                   (exitEnabled && source == 0x00016072 && linked == front);
-			return match && base == 0x000252C7 &&
-			       leaves == 2 && controllers == 2 && managers == 1 && writers == 1;
-		}
+	// Targeted compatibility workaround: let LoadingFlow handle entry to Arcadia's
+	// Cauldron when AssetDoctor.dll is present.
+	struct Compatibility
+	{
+		static constexpr std::uint32_t arcadiaShop = 0x000165B6;
+		bool skipShop, assetDoctor;
 
 		[[nodiscard]] constexpr bool SkipShop(bool fromInterior, std::uint32_t dest) const noexcept
 		{
-			return skipShop && assetDoctor && !fromInterior && dest == shop;
+			return skipShop && assetDoctor && !fromInterior && dest == arcadiaShop;
 		}
 	};
 
-	namespace Inn
-	{
-		constexpr std::uint32_t street = 0x1A26F, exitDoor = 0x16072;
-		constexpr bool Pair(std::uint32_t source, std::uint32_t other, bool exterior)
-		{
-			return exterior ? source == exitDoor && other == WhiterunTest::front :
-			                  source == WhiterunTest::front && other == exitDoor;
-		}
-
-		struct Sample
-		{
-			std::size_t ref{}, controller{}, world{};
-			float x{}, y{}, z{}, ccZ{}, vz{}, time{};
-			bool air{};
-
-			bool Stalled(const Sample& prior) const noexcept
-			{
-				return air && prior.air && ref && ref == prior.ref && controller && controller == prior.controller &&
-				       world && world == prior.world && std::isfinite(time) && time == prior.time &&
-				       std::isfinite(vz) && std::isfinite(prior.vz) && vz <= .12f && prior.vz <= .12f &&
-				       std::abs(ccZ - prior.ccZ) <= .005f && std::abs(z - prior.z) <= .4f &&
-				       std::hypot(x - prior.x, y - prior.y) <= 1.f;
-			}
-		};
-
-		// Three consecutive end-of-frame samples. Gaps and process changes
-		// restart the wait but never replenish an actor's per-opening budget.
-		struct Track
-		{
-			Sample last{};
-			unsigned pass{}, still{}, checks{};
-			bool adjusted{};
-
-			bool Observe(const Sample& current, unsigned tick) noexcept
-			{
-				still = pass && tick == pass + 1 && current.Stalled(last) ? still + 1 : 0;
-				pass = tick;
-				last = current;
-				return still >= 2 && checks < 3 && !adjusted;
-			}
-		};
-
-		// Havok units per second. Do not touch a normal walking contact,
-		// a real descent or a velocity with unknown components.
-		inline bool Arrest(bool verified, float vx, float vy, float vz) noexcept
-		{
-			return verified && std::isfinite(vx) && std::isfinite(vy) && std::isfinite(vz) && vz < -2.f;
-		}
-
-		// Only accept a small correction to a locally flat, static surface.
-		inline bool Footing(float center, float left, float right) noexcept
-		{
-			return center >= -16.f && center <= 6.f && std::abs(left - center) <= 2.f &&
-			       std::abs(right - center) <= 2.f && std::abs(left - right) <= 2.f;
-		}
-	}
-
-	// A quiet loading queue cannot establish collision support in an exterior.
+	// Interior rooms step directly during unmerged pre-attach and via RoomPreview
+	// while merged. Exterior grids step via ExteriorPreview (both warm and cold).
 	struct Space
 	{
 		bool exterior;
@@ -126,23 +68,9 @@ namespace Portal::PreviewPhysics
 		}
 	};
 
-	// Only the matching live view can opt into a trial. Keep the normal
-	// Space barrier intact. No pointers or catch-up steps.
+	// Unified stepping state machine for both interior RoomPreview and exterior ExteriorPreview.
 	struct InnStep
 	{
-		struct Route
-		{
-			bool enabled;
-			std::uint32_t from, to, door, peer, base;
-
-			[[nodiscard]] constexpr bool Matches(Space space) const noexcept
-			{
-				using Test = WhiterunTest;
-				return enabled && space.CanPromote() && from == Inn::street && to == Test::inn &&
-				       door == Test::front && peer == 0x00016072 && base == 0x000252C7;
-			}
-		};
-
 		struct Worlds
 		{
 			std::uintptr_t room{}, host{};
@@ -151,6 +79,172 @@ namespace Portal::PreviewPhysics
 			[[nodiscard]] bool Valid() const noexcept
 			{
 				return room && host && room != host && std::isfinite(roomEnd) && std::isfinite(hostEnd);
+			}
+		};
+
+		// Dynamic exterior cell bounds computed from the live g_heldCells vector
+		// (works for 9-cell warm grids, 12-cell cold directional grids, and map edges
+		// across any worldspace).
+		struct GridBounds
+		{
+			std::int32_t minX{}, maxX{}, minY{}, maxY{};
+			bool valid{};
+
+			void Include(std::int32_t cx, std::int32_t cy) noexcept
+			{
+				if (!valid) {
+					minX = maxX = cx;
+					minY = maxY = cy;
+					valid = true;
+					return;
+				}
+				if (cx < minX) minX = cx;
+				if (cx > maxX) maxX = cx;
+				if (cy < minY) minY = cy;
+				if (cy > maxY) maxY = cy;
+			}
+
+			[[nodiscard]] bool Contains(float x, float y, std::int32_t padCells = 0) const noexcept
+			{
+				if (!valid || !std::isfinite(x) || !std::isfinite(y)) return false;
+				const float x0 = static_cast<float>(minX - padCells) * 4096.f;
+				const float x1 = static_cast<float>(maxX + 1 + padCells) * 4096.f;
+				const float y0 = static_cast<float>(minY - padCells) * 4096.f;
+				const float y1 = static_cast<float>(maxY + 1 + padCells) * 4096.f;
+				return x >= x0 && x < x1 && y >= y0 && y < y1;
+			}
+
+			[[nodiscard]] bool InsideGrid(float x, float y) const noexcept { return Contains(x, y, 0); }
+			[[nodiscard]] bool InsideExpanded(float x, float y) const noexcept { return Contains(x, y, 1); }
+			[[nodiscard]] bool InsideBroad(float x, float y) const noexcept { return Contains(x, y, 2); }
+		};
+
+		struct StreetBody
+		{
+			bool enabledStat{}, held{}, borrowed{}, fixedStatic{}, detached{};
+
+			[[nodiscard]] constexpr bool CanAdd() const noexcept
+			{
+				return enabledStat && held && borrowed && fixedStatic && detached;
+			}
+			[[nodiscard]] static constexpr bool CanRemove(bool added, bool sameBody, bool sameWorld, bool stillPreview) noexcept
+			{
+				return added && sameBody && sameWorld && stillPreview;
+			}
+		};
+
+		struct StreetSupport
+		{
+			unsigned checked{}, supported{}, unknown{}, low{}, high{};
+			unsigned localMiss{}, remoteMiss{}, localVoid{};
+
+			// Short local ray in game units (casts down from p.z + 24).
+			// Verified fixed structural surfaces allow dz < 24 for steep stairs/steps
+			// while rejecting hitFraction == 0 start-inside hits and keeping
+			// unverified/terrain strictly <= 12.
+			[[nodiscard]] static bool InRange(float dz, bool fixed = false) noexcept
+			{
+				return dz >= -32.f && (fixed ? dz < 24.f : dz <= 12.f);
+			}
+			[[nodiscard]] static bool Paved(bool structure, float normalZ, float dz) noexcept
+			{
+				return structure && normalZ >= .70f && normalZ <= 1.001f && InRange(dz);
+			}
+			[[nodiscard]] static bool Local(float dx, float dy, float dz) noexcept
+			{
+				return std::hypot(dx, dy) <= 1600.f && std::abs(dz) <= 450.f;
+			}
+			// When the center ray misses an edge, require two close contacts
+			// on opposite sides of the foot. Never override a measured drop.
+			[[nodiscard]] static float AcrossEdge(float center, float left, float right) noexcept
+			{
+				return !std::isfinite(center) && InRange(left) && InRange(right) && std::abs(left - right) <= 12.f ?
+				           (left + right) * .5f : center;
+			}
+			void Add(float x, float y, float dz, bool local = false, bool fixed = false) noexcept
+			{
+				++checked;
+				const bool badCoord = !std::isfinite(x) || !std::isfinite(y);
+				const bool isVoid = !std::isfinite(dz) || badCoord;
+				if (!InRange(dz, fixed) || badCoord) {
+					if (local) {
+						++localMiss;
+						if (isVoid) ++localVoid;
+					} else {
+						++remoteMiss;
+					}
+				}
+				if (isVoid) { ++unknown; return; }
+				if (!InRange(dz, fixed)) {
+					if (dz < 0.f) ++low;
+					else ++high;
+					return;
+				}
+				++supported;
+			}
+			// Universal Layer 1 world-floor admission:
+			// - Empty rural/nighttime exterior grids (checked == 0) admit cleanly.
+			// - Any true void (noHit / NaN) right outside the doorway blocks admission.
+			// - Overall grid requires >=95% supported with <=2 total misses (so 1-2 city
+			//   geometry quirks never deadlock 100 actors into frozen floating, while
+			//   missing-floor failures like R64 46 misses / R73d SolitudeBaseMarket 20
+			//   misses remain blocked). Small towns (>=8 actors) with 0 void misses
+			//   tolerate 1 non-void quirk.
+			[[nodiscard]] bool Ready() const noexcept
+			{
+				const unsigned totalMiss = localMiss + remoteMiss;
+				if (localVoid) return false;
+				if (!totalMiss) return true;
+				if (totalMiss <= 2u && totalMiss * 20u <= checked) return true;
+				return !unknown && totalMiss == 1u && checked >= 8u;
+			}
+			[[nodiscard]] static bool SafeHeight(float peak, float now) noexcept
+			{
+				return std::isfinite(peak) && std::isfinite(now) && peak - now < 48.f;
+			}
+			// Separate an actor positioned above a verified flat fixed floor (whether
+			// already kInAir or still state=0 on a high prop/terrace/stair) from a
+			// missing world floor. Terrain and unverified surfaces never qualify.
+			[[nodiscard]] static bool PreAirSupported(bool structure, float normalZ, float dz, bool fixed) noexcept
+			{
+				return fixed && structure && normalZ >= .70f && normalZ <= 1.001f &&
+				       std::isfinite(dz) && dz < -32.f && dz >= -320.f;
+			}
+			// A vertical needle ray can hit a steep stair bevel/curb on a verified
+			// fixed STAT right at the actor's feet. Confirming the verified fixed
+			// body is within [-32, 24) proves the floor mesh is present without
+			// relaxing terrain or missing-floor rejection.
+			[[nodiscard]] static bool VerifiedBevel(bool structure, bool fixed, float dz) noexcept
+			{
+				return structure && fixed && std::isfinite(dz) && InRange(dz, true);
+			}
+			// While walking down a staircase or ramp, resetting peak every 32
+			// horizontal units for Havok-grounded actors prevents false drop stops
+			// (< 48 drop per 32 horizontal), while falling (!grounded) or preAir
+			// actors never reset peak early.
+			[[nodiscard]] static bool ResetPeak(bool preAir, bool grounded, float dxy) noexcept
+			{
+				return !preAir && std::isfinite(dxy) && dxy > (grounded ? 32.f : 96.f);
+			}
+			[[nodiscard]] static bool SafeDrop(float peak, float now, bool preAir, float floorZ) noexcept
+			{
+				return preAir ? (std::isfinite(now) && std::isfinite(floorZ) && now >= floorZ - 16.f) : SafeHeight(peak, now);
+			}
+			// During active stepping, an actor walking off a real terrace/bridge ledge
+			// drops >= 48 units toward a verified fixed STAT floor below. Require
+			// non-preAir (cannot chain drops), horizontal travel off the edge (>= 4),
+			// verified fixed STAT structure (never terrain/void), walkable normal
+			// (>= 0.70), and safe non-lethal height (peak - floorZ <= 256).
+			[[nodiscard]] static bool LedgeDropSupported(
+				bool preAir, float dxy, bool structure, float normalZ,
+				float dz, bool fixed, float peak, float now) noexcept
+			{
+				const float floorZ = now + dz;
+				return !preAir && std::isfinite(dxy) && dxy >= 4.f &&
+				       fixed && structure && normalZ >= .70f && normalZ <= 1.001f &&
+				       std::isfinite(dz) && dz <= 24.f && dz >= -256.f &&
+				       std::isfinite(peak) && std::isfinite(floorZ) &&
+				       peak - floorZ <= 256.f;
 			}
 		};
 
@@ -171,14 +265,13 @@ namespace Portal::PreviewPhysics
 			return true;
 		}
 
-		[[nodiscard]] bool Take(Worlds now, bool fullyOpen, bool queueEmpty, bool fresh = true) noexcept
+		[[nodiscard]] bool Take(Worlds now, bool fullyOpen, bool queueEmpty, bool fresh = true, bool unbounded = false) noexcept
 		{
 			if (stop || inFlight) return false;
 			if (!now.Valid() || now.room != last.room || now.host != last.host) Stop("world");
 			else if (now.roomEnd != last.roomEnd) Stop("externalStep");
 			if (stop || !fullyOpen) return false;
-			if (calls >= 1500) { Stop("budget"); return false; }
-			// Classify once, with loading first when both conditions fail.
+			if (!unbounded && calls >= 1500) { Stop("budget"); return false; }
 			if (!queueEmpty || !fresh) {
 				++busy;
 				if (!queueEmpty) ++queued;
@@ -192,6 +285,14 @@ namespace Portal::PreviewPhysics
 			return true;
 		}
 
+		// Layer 1 (calls == 0): require world-floor admission before the first step.
+		// Layer 2 (calls > 0): keep stepping under runtime safety invariants
+		// (SafeDrop, LedgeDropSupported, death, bodyChanged, queueEmpty, clocks, grid).
+		[[nodiscard]] bool TakeStreet(Worlds now, bool queueEmpty, const StreetSupport& contacts, bool unbounded = false) noexcept
+		{
+			return Take(now, true, queueEmpty, calls > 0 || contacts.Ready(), unbounded);
+		}
+
 		[[nodiscard]] bool Finish(Worlds now) noexcept
 		{
 			if (!inFlight || stop) return false;
@@ -201,7 +302,7 @@ namespace Portal::PreviewPhysics
 				return false;
 			}
 			if (now.roomEnd > last.roomEnd) ++forward;
-			else if (now.roomEnd < last.roomEnd) ++back;  // count clock resets separately
+			else if (now.roomEnd < last.roomEnd) ++back;
 			else {
 				++same;
 				Stop("noAdvance");
@@ -215,15 +316,13 @@ namespace Portal::PreviewPhysics
 
 		struct ItemCheck
 		{
-			unsigned moved{}, models{};  // independent counts at 64 units
-			float largest{};            // maximum of both channels
+			unsigned moved{}, models{};
+			float largest{};
 			bool invalid{}, overflow{}, comparable{ true };
 
-			[[nodiscard]] ItemAction Decide(bool fullRoom) const noexcept
+			[[nodiscard]] ItemAction Decide(bool fullRoom = true) const noexcept
 			{
 				if (invalid || overflow || !comparable || !std::isfinite(largest)) return ItemAction::stop;
-				// One pickup may register on both channels. R52 changes only a
-				// model alarm with no reference movement at the 64-unit threshold.
 				if (moved < 2 && models < 2 && largest < 512.f) return ItemAction::proceed;
 				if (fullRoom && !moved && models) return ItemAction::reportModel;
 				return ItemAction::stop;
