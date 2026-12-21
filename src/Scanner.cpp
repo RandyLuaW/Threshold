@@ -761,6 +761,11 @@ namespace Portal::Scanner
 				  (!RemoteCellLite::HoldingCityGate() || RemoteCellLite::HeldDoor() == best->doorID)
 			                             : (best->destCell != nullptr && RemoteCellLite::HeldCell() == best->destCell);
 			if (alreadyHeld) {
+				if (RemoteCellLite::IsReady() && !RemoteCellLite::IsMerged() &&
+				    !RemoteCellLite::HoldingCityGate() && !g_press.target.door &&
+				    best->door && best->doorID != RemoteCellLite::HeldDoor()) {
+					RemoteCellLite::RetargetHeldDoor(best->door);
+				}
 				ClearCandidate();
 				return;
 			}

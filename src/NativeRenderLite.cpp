@@ -321,6 +321,8 @@ namespace Portal::NativeRenderLite
 			std::uint64_t csSnowSwaps = 0;
 			std::uint64_t csSnowFlagRescues = 0;
 			std::uint64_t csSkySwaps = 0;
+			std::uint64_t csWetnessSwaps = 0;
+			std::uint64_t precipDraws = 0;
 			std::uint64_t skyBackdropsDrawn = 0;
 			std::uint64_t atmoCompositesDrawn = 0;
 		} g_stats;
@@ -526,6 +528,9 @@ namespace Portal::NativeRenderLite
 			float                 fogFar = 0.0f;
 			float                 fogPower = 1.0f;
 			float                 fogMax = 0.0f;
+			RE::TESWeather*       targetWeather = nullptr;
+			bool                  targetRainy = false;
+			float                 rainIntensity = 0.0f;
 		} g_extLightFrame;
 
 		std::atomic<bool> g_resetExtLightLog{ true };
@@ -919,21 +924,57 @@ namespace Portal::NativeRenderLite
 			const auto cfg = Config::Get();
 			auto* atmosphere = RE::Sky::GetSingleton();
 			const auto host = WeatherPreview::Read(atmosphere);
-			const auto* target = (cfg.dialWeatherPreview || cfg.verboseLog) ? WeatherPreview::Find(host.current) : nullptr;
-			const auto predicted = target ? target->id : 0u;
+			const auto* mappedCur = (cfg.dialWeatherPreview || cfg.verboseLog) ? WeatherPreview::Find(host.current) : nullptr;
+			const auto* mappedLast = (cfg.dialWeatherPreview || cfg.verboseLog) ? WeatherPreview::Find(host.last) : nullptr;
+			const bool lastIsOut = host.last != 0u && WeatherPreview::IsKnownOutside(host.last);
 			const auto* captured = RecentOutdoorSnapshot(a_door.worldSpace);
 			const bool sameWorld = captured && a_door.worldSpace && captured->world == a_door.worldSpace;
 			const WeatherPreview::State snap = captured ?
 				WeatherPreview::State{ captured->currentID, captured->lastID, captured->overrideID, captured->blend } :
 				WeatherPreview::State{};
-			const auto choice = WeatherPreview::Select(cfg.dialWeatherPreview,
-				g_inInteriorThisFrame && a_door.worldSpace, host, predicted, sameWorld ? &snap : nullptr);
+			const auto resolved = WeatherPreview::ResolveTarget(cfg.dialWeatherPreview,
+				g_inInteriorThisFrame && a_door.worldSpace, host,
+				mappedCur ? mappedCur->id : 0u, mappedLast ? mappedLast->id : 0u,
+				lastIsOut, sameWorld ? &snap : nullptr);
+			const auto choice = resolved.choice;
+			const auto predicted = resolved.target;
 			// A matched snapshot still gets real exterior fallback channels. With no
 			// trustworthy match, drop the old direction, ambient, sky and fog together.
 			const bool mapped = choice != WeatherPreview::Choice::legacy;
 			const OutdoorSnapshot* recent = WeatherPreview::Replace(choice) ? nullptr : captured;
 			g_extLightFrame.differentWeather = WeatherPreview::Replace(choice);
-			const auto weather = mapped ? ComputeWeatherLighting(atmosphere, target) :
+
+			const WeatherPreview::Lighting* target = nullptr;
+			if (mapped) {
+				if (mappedCur && mappedCur->id == predicted) target = mappedCur;
+				else if (mappedLast && mappedLast->id == predicted) target = mappedLast;
+				else target = WeatherPreview::FindOutside(predicted);
+			}
+			RE::TESWeather* resolvedWeather = target ? target->weather : nullptr;
+			if (!resolvedWeather && predicted) {
+				resolvedWeather = RE::TESForm::LookupByID<RE::TESWeather>(predicted);
+			}
+			if (!resolvedWeather && atmosphere) {
+				resolvedWeather = atmosphere->currentWeather;
+			}
+			g_extLightFrame.targetWeather = resolvedWeather;
+			bool isRainy = false;
+			if (resolvedWeather) {
+				const bool rainyFlag = (resolvedWeather->data.flags.underlying() &
+					static_cast<std::uint8_t>(RE::TESWeather::WeatherDataFlag::kRainy)) != 0;
+				bool rainyPrecip = false;
+				if (auto* pd = resolvedWeather->precipitationData;
+					pd && pd->data.size() >= static_cast<std::uint32_t>(RE::BGSShaderParticleGeometryData::DataID::kTotal)) {
+					rainyPrecip = (pd->data[static_cast<std::size_t>(RE::BGSShaderParticleGeometryData::DataID::kParticleType)].i ==
+						static_cast<std::uint32_t>(RE::BGSShaderParticleGeometryData::ParticleType::kRain));
+				}
+				isRainy = rainyFlag || rainyPrecip;
+			}
+			g_extLightFrame.targetRainy = isRainy;
+			g_extLightFrame.rainIntensity = isRainy ? 1.0f : 0.0f;
+
+			const auto weather = (mapped && target) ? ComputeWeatherLighting(atmosphere, target) :
+				(mapped && resolvedWeather) ? ComputeWeatherLighting(atmosphere, resolvedWeather) :
 				ComputeWeatherLighting(atmosphere, atmosphere ? atmosphere->currentWeather : nullptr,
 					atmosphere ? atmosphere->lastWeather : nullptr);
 			if (!weather && !recent) {
@@ -1058,7 +1099,8 @@ namespace Portal::NativeRenderLite
 			if (cfg.verboseLog && g_inInteriorThisFrame) {
 				using Choice = WeatherPreview::Choice;
 				const char* reason = !cfg.dialWeatherPreview ? "disabled" : !a_door.worldSpace ? "noWorld" :
-					!host.Stable() ? "hostTransition" : !target ? "unmapped" :
+					resolved.fromOutgoing ? "dialEntry" :
+					!host.Stable() && !mapped ? "hostTransition" : !mapped ? "unmapped" :
 					choice == Choice::matched ? "match" : choice == Choice::missing ? "missing" :
 					choice == Choice::different ? "different" : "snapTransition";
 				// Render-thread only. Re-log if weather settles while the same door stays open.
@@ -1984,6 +2026,8 @@ namespace Portal::NativeRenderLite
 
 		using CreateVertexShader_t = HRESULT(STDMETHODCALLTYPE*)(
 			ID3D11Device*, const void*, SIZE_T, ID3D11ClassLinkage*, ID3D11VertexShader**);
+		using CreatePixelShader_t = HRESULT(STDMETHODCALLTYPE*)(
+			ID3D11Device*, const void*, SIZE_T, ID3D11ClassLinkage*, ID3D11PixelShader**);
 		using D3D11CreateDeviceAndSwapChain_t = HRESULT(WINAPI*)(
 			IDXGIAdapter*, D3D_DRIVER_TYPE, HMODULE, UINT, const D3D_FEATURE_LEVEL*, UINT, UINT,
 			const DXGI_SWAP_CHAIN_DESC*, IDXGISwapChain**, ID3D11Device**, D3D_FEATURE_LEVEL*, ID3D11DeviceContext**);
@@ -1992,17 +2036,189 @@ namespace Portal::NativeRenderLite
 			ID3D11Device**, D3D_FEATURE_LEVEL*, ID3D11DeviceContext**);
 
 		constexpr std::size_t kCreateVertexShaderSlot = 12;
+		constexpr std::size_t kCreatePixelShaderSlot = 15;
+
+		// Scheme 2 (universal CS/OS b6 auto-discovery): reflects FeatureData cbuffer offsets from live
+		// Pixel Shader DXBC RDEF metadata, cached by cbuffer byte size (zero per-frame cost).
+		std::shared_mutex                                    g_reflectedFeatureLock;
+		std::unordered_map<std::uint32_t, FeatureData::Layout> g_reflectedFeatureLayouts;
+		std::atomic<std::uint32_t>                           g_rdefStartupBudget{ 32u };
+		std::atomic<std::uint32_t>                           g_rdefMissingSize{ 0u };
+		std::atomic<std::uint32_t>                           g_rdefMissingBudget{ 0u };
+
+		[[nodiscard]] bool ContainsAscii(const void* a_data, std::size_t a_len, const char* a_needle, std::size_t a_needleLen) noexcept
+		{
+			if (!a_data || !a_needle || a_needleLen == 0 || a_len < a_needleLen) return false;
+			const std::string_view hay(static_cast<const char*>(a_data), a_len);
+			return hay.find(std::string_view(a_needle, a_needleLen)) != std::string_view::npos;
+		}
+
+		void MergeReflectedLayout(FeatureData::Layout& a_dst, const FeatureData::Layout& a_src) noexcept
+		{
+			if (!a_dst.wetness.Valid() && a_src.wetness.Valid()) a_dst.wetness = a_src.wetness;
+			if (!a_dst.rainRefraction.Valid() && a_src.rainRefraction.Valid()) a_dst.rainRefraction = a_src.rainRefraction;
+			if (!a_dst.hasIBL && a_src.hasIBL) {
+				a_dst.hasIBL = true;
+				a_dst.iblOffset = a_src.iblOffset;
+				a_dst.iblSize = a_src.iblSize;
+				a_dst.iblEnable = a_src.iblEnable;
+				a_dst.iblPreserveFog = a_src.iblPreserveFog;
+				a_dst.iblUseStatic = a_src.iblUseStatic;
+				a_dst.iblEnvScale = a_src.iblEnvScale;
+				a_dst.iblSkyScale = a_src.iblSkyScale;
+				a_dst.iblDalcMode = a_src.iblDalcMode;
+				a_dst.hasIblPreserveFog = a_src.hasIblPreserveFog;
+				a_dst.hasIblUseStatic = a_src.hasIblUseStatic;
+				a_dst.hasIblScales = a_src.hasIblScales;
+				a_dst.hasIblDalcMode = a_src.hasIblDalcMode;
+			}
+			if (!a_dst.hasUtility && a_src.hasUtility) {
+				a_dst.hasUtility = true;
+				a_dst.utility = a_src.utility;
+				a_dst.utilityLen = a_src.utilityLen;
+			}
+			if (!a_dst.hasLinear && a_src.hasLinear) {
+				a_dst.hasLinear = true;
+				a_dst.linear = a_src.linear;
+				a_dst.linearLen = a_src.linearLen;
+				a_dst.linearEnable = a_src.linearEnable;
+				a_dst.linearAces = a_src.linearAces;
+				a_dst.linearGamma = a_src.linearGamma;
+				a_dst.linearAmbientMult = a_src.linearAmbientMult;
+				a_dst.hasLinearAmbientMult = a_src.hasLinearAmbientMult;
+			}
+			if (!a_dst.hasFog && a_src.hasFog) {
+				a_dst.hasFog = true;
+				a_dst.fog = a_src.fog;
+				a_dst.fogSize = a_src.fogSize;
+				a_dst.fogEnable = a_src.fogEnable;
+				a_dst.fogHeight = a_src.fogHeight;
+				a_dst.fogHeight2 = a_src.fogHeight2;
+				a_dst.fogVolume = a_src.fogVolume;
+				a_dst.mists = a_src.mists;
+				a_dst.hasFogVolume = a_src.hasFogVolume;
+				a_dst.hasFogMists = a_src.hasFogMists;
+			}
+			if (!a_dst.snow && a_src.snow) {
+				a_dst.snow = a_src.snow;
+				a_dst.snowLen = a_src.snowLen;
+				a_dst.snowHeightOff = a_src.snowHeightOff;
+				a_dst.snowEnableOff = a_src.snowEnableOff;
+				a_dst.snowMapScaleOff = a_src.snowMapScaleOff;
+				a_dst.snowMapOffsetOff = a_src.snowMapOffsetOff;
+				a_dst.snowFireCountOff = a_src.snowFireCountOff;
+				a_dst.snowLandscapeOff = a_src.snowLandscapeOff;
+			}
+		}
+
+		void TryObservePixelShaderFeatureData(const void* a_bytecode, SIZE_T a_len) noexcept
+		{
+			if (!a_bytecode || a_len < 64 || a_len >= 8u * 1024u * 1024u || std::memcmp(a_bytecode, "DXBC", 4) != 0) {
+				return;
+			}
+			bool takeBudget = false;
+			std::uint32_t curStartup = g_rdefStartupBudget.load(std::memory_order_relaxed);
+			while (curStartup > 0) {
+				if (g_rdefStartupBudget.compare_exchange_weak(curStartup, curStartup - 1, std::memory_order_relaxed)) {
+					takeBudget = true;
+					break;
+				}
+			}
+			if (!takeBudget) {
+				std::uint32_t curMiss = g_rdefMissingBudget.load(std::memory_order_relaxed);
+				while (curMiss > 0) {
+					if (g_rdefMissingBudget.compare_exchange_weak(curMiss, curMiss - 1, std::memory_order_relaxed)) {
+						takeBudget = true;
+						break;
+					}
+				}
+			}
+			if (!takeBudget) {
+				return;
+			}
+			if (!ContainsAscii(a_bytecode, a_len, "FeatureData", 11)) {
+				// Not a CS/OS shader; refund startup probe budget so vanilla shaders do not exhaust it.
+				if (g_rdefStartupBudget.load(std::memory_order_relaxed) < 32u) {
+					g_rdefStartupBudget.fetch_add(1u, std::memory_order_relaxed);
+				}
+				return;
+			}
+			const auto& procs = GetShaderCompilerProcs();
+			if (!procs.reflect) {
+				return;
+			}
+			auto reflected = FeatureData::Reflect(procs.reflect, a_bytecode, a_len);
+			if (!reflected || reflected->bufferSize == 0) {
+				return;
+			}
+			bool insertedNew = false;
+			FeatureData::Layout snapshot{};
+			{
+				std::unique_lock lock(g_reflectedFeatureLock);
+				auto [it, created] = g_reflectedFeatureLayouts.try_emplace(reflected->bufferSize, *reflected);
+				if (!created) {
+					MergeReflectedLayout(it->second, *reflected);
+				}
+				insertedNew = created;
+				snapshot = it->second;
+			}
+			if (reflected->bufferSize == g_rdefMissingSize.load(std::memory_order_relaxed)) {
+				g_rdefMissingBudget.store(0u, std::memory_order_relaxed);
+			}
+			if (insertedNew) {
+				logger::info("[DoorB6] RDEF discovered FeatureData size=0x{:X} wet=0x{:X}({}) ibl=0x{:X}({}) "
+					"fog=0x{:X}({}) rr=0x{:X}({}) snow=0x{:X}({})",
+					snapshot.bufferSize,
+					snapshot.wetness.offset, snapshot.wetness.Valid(),
+					snapshot.iblOffset, snapshot.hasIBL,
+					snapshot.fog, snapshot.hasFog,
+					snapshot.rainRefraction.offset, snapshot.rainRefraction.Valid(),
+					snapshot.snow, snapshot.snow != 0);
+			}
+		}
 
 		struct DeviceTable
 		{
 			void**               slots = nullptr;
 			CreateVertexShader_t createVertexShader = nullptr;
+			CreatePixelShader_t  createPixelShader = nullptr;
 		};
 		std::mutex              g_deviceLock;
 		std::deque<DeviceTable> g_deviceTables;
 
 		D3D11CreateDeviceAndSwapChain_t g_origCreateDevAndSwapChain = nullptr;
 		D3D11CreateDevice_t             g_origCreateDev = nullptr;
+
+		HRESULT STDMETHODCALLTYPE CreatePixelShaderHook(
+			ID3D11Device*       a_dev,
+			const void*         a_bytecode,
+			SIZE_T              a_len,
+			ID3D11ClassLinkage* a_linkage,
+			ID3D11PixelShader** a_outPS)
+		{
+			CreatePixelShader_t orig = nullptr;
+			{
+				std::scoped_lock lock(g_deviceLock);
+				auto**           slots = a_dev ? *reinterpret_cast<void***>(a_dev) : nullptr;
+				for (const auto& t : g_deviceTables) {
+					if (t.slots == slots) {
+						orig = t.createPixelShader;
+						break;
+					}
+				}
+				if (!orig && !g_deviceTables.empty()) {
+					orig = g_deviceTables.front().createPixelShader;
+				}
+			}
+			if (!orig) {
+				return E_FAIL;
+			}
+			const HRESULT hr = orig(a_dev, a_bytecode, a_len, a_linkage, a_outPS);
+			if (SUCCEEDED(hr) && a_outPS && *a_outPS) {
+				TryObservePixelShaderFeatureData(a_bytecode, a_len);
+			}
+			return hr;
+		}
 
 		HRESULT STDMETHODCALLTYPE CreateVertexShaderHook(
 			ID3D11Device*        a_dev,
@@ -2064,11 +2280,16 @@ namespace Portal::NativeRenderLite
 			auto& entry = g_deviceTables.emplace_back();
 			entry.slots = slots;
 			entry.createVertexShader = reinterpret_cast<CreateVertexShader_t>(slots[kCreateVertexShaderSlot]);
+			entry.createPixelShader = reinterpret_cast<CreatePixelShader_t>(slots[kCreatePixelShaderSlot]);
 			REL::safe_write(reinterpret_cast<std::uintptr_t>(&slots[kCreateVertexShaderSlot]),
 				reinterpret_cast<std::uintptr_t>(&CreateVertexShaderHook));
+			if (entry.createPixelShader && slots[kCreatePixelShaderSlot] != reinterpret_cast<void*>(&CreatePixelShaderHook)) {
+				REL::safe_write(reinterpret_cast<std::uintptr_t>(&slots[kCreatePixelShaderSlot]),
+					reinterpret_cast<std::uintptr_t>(&CreatePixelShaderHook));
+			}
 			static std::atomic<bool> s_loggedDevHook{ false };
 			if (!s_loggedDevHook.exchange(true, std::memory_order_relaxed)) {
-				logger::info("[NativeMask] Hooked ID3D11Device::CreateVertexShader (dev=0x{:X})",
+				logger::info("[NativeMask] Hooked ID3D11Device::CreateVertexShader & CreatePixelShader (dev=0x{:X})",
 					reinterpret_cast<std::uintptr_t>(a_dev));
 			}
 		}
@@ -2169,9 +2390,16 @@ namespace Portal::NativeRenderLite
 			if (!a_shaderTypeName) {
 				return std::nullopt;
 			}
-			const auto path = std::format("Data\\ShaderCache\\{}\\{:X}.vso", a_shaderTypeName, a_shaderID);
-			HANDLE     h = ::CreateFileA(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
-				nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+			const std::string candidates[2] = {
+				std::format("Data\\ShaderCache\\{}\\{:X}.vso", a_shaderTypeName, a_shaderID),
+				std::format("Data\\SKSE\\Plugins\\CommunityShaders\\PrecompiledShaderCache\\{}\\{:X}.vso", a_shaderTypeName, a_shaderID)
+			};
+			HANDLE h = INVALID_HANDLE_VALUE;
+			for (const auto& path : candidates) {
+				h = ::CreateFileA(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+					nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+				if (h != INVALID_HANDLE_VALUE) break;
+			}
 			if (h == INVALID_HANDLE_VALUE) {
 				return std::nullopt;
 			}
@@ -2379,9 +2607,10 @@ namespace Portal::NativeRenderLite
 		bool                       g_csSharedDataLogged = false;
 		bool                       g_csSharedDataInvariantFailed = false;
 
-		// Threshold for observing PS b6 uploads. Validate exact 2.27 variants before any field access.
-		constexpr UINT kCSFeatureDataMinSize   = 0xCE0u;  // 3296 B
+		// Threshold for observing PS b6 uploads. Lowered to 0x200 so RDEF-discovered CS 1.x layouts work too.
+		constexpr UINT kCSFeatureDataMinSize   = 0x200u;
 		bool g_builtForDifferentWeather = false;
+		bool g_builtForRainy = false;
 		bool g_outdoorPairValid = false;
 
 		// Permutation::PerShader (PS cbuffer b4, 0xA0 B in Open Shaders v2.23.1): +0x08 ExtraShaderDescriptor.
@@ -2912,9 +3141,29 @@ namespace Portal::NativeRenderLite
 			g_b6StagingSrc = nullptr;
 		}
 
-		[[nodiscard]] const FeatureData::Layout* ValidateFeatureDataLayout(const std::vector<std::uint8_t>& bytes) noexcept
+		[[nodiscard]] std::optional<FeatureData::Layout> ResolveFeatureDataLayout(const std::vector<std::uint8_t>& bytes) noexcept
 		{
-			return FeatureData::Validate(g_featureProfile, bytes);
+			if (g_featureProfile == FeatureData::Profile::bypass) {
+				return std::nullopt;
+			}
+			const auto sz = static_cast<std::uint32_t>(bytes.size());
+			{
+				std::shared_lock lock(g_reflectedFeatureLock);
+				if (const auto it = g_reflectedFeatureLayouts.find(sz); it != g_reflectedFeatureLayouts.end()) {
+					if (FeatureData::ValidateLayout(it->second, bytes, false)) {
+						return it->second;
+					}
+				}
+			}
+			if (const auto* staticLayout = FeatureData::Validate(g_featureProfile, bytes)) {
+				return *staticLayout;
+			}
+			// Request one targeted RDEF probe window if a CS/OS build created shaders after startup budget elapsed.
+			if (sz >= kCSFeatureDataMinSize && sz <= 65536u && (sz % 16u) == 0u &&
+				g_rdefMissingSize.exchange(sz, std::memory_order_relaxed) != sz) {
+				g_rdefMissingBudget.store(16u, std::memory_order_relaxed);
+			}
+			return std::nullopt;
 		}
 
 		void PollFeatureDataStagingReadback(ID3D11DeviceContext* a_ctx, ID3D11Buffer* a_srcB6, UINT a_srcSize) noexcept
@@ -3190,13 +3439,16 @@ namespace Portal::NativeRenderLite
 						local = g_csFeatureDataCpu;
 					}
 				}
-				if (const auto* layout = ValidateFeatureDataLayout(local)) {
-					const auto llEn = FeatureData::Read(local, layout->linear);
-					const auto acesEn = FeatureData::Read(local, layout->linear + 4);
-					const auto iblEn = FeatureData::Read(local, FeatureData::ibl);
-					const auto snowEn = layout->snow ? FeatureData::Read(local, layout->snow + FeatureData::snowEnable) : 0u;
-					g_csLinearLighting = (llEn != 0u);
-					g_csACEScg = (acesEn != 0u);
+				if (const auto layout = ResolveFeatureDataLayout(local)) {
+					const auto llEn = layout->hasLinear ? FeatureData::Read(local, layout->linear + layout->linearEnable) : 0u;
+					const auto acesEn = layout->hasLinear ? FeatureData::Read(local, layout->linear + layout->linearAces) : 0u;
+					const auto iblEn = layout->hasIBL ? FeatureData::Read(local, layout->iblOffset + layout->iblEnable) : 0u;
+					const auto snowEn = layout->snow ? FeatureData::Read(local, layout->snow + layout->snowEnableOff) : 0u;
+					const auto wetEn = layout->wetness.Valid() ? FeatureData::Read(local, layout->wetness.offset + layout->wetness.enable) : 0u;
+					if (layout->hasLinear) {
+						g_csLinearLighting = (llEn != 0u);
+						g_csACEScg = (acesEn != 0u);
+					}
 
 					RE::TESWorldSpace* world = nullptr;
 					if (auto* player = RE::PlayerCharacter::GetSingleton()) {
@@ -3204,7 +3456,8 @@ namespace Portal::NativeRenderLite
 							world = cell->GetRuntimeData().worldSpace;
 						}
 					}
-					if (g_featureProfile == FeatureData::Profile::os227 && world != g_outdoorFeatureDataWorld) {
+					const bool modern = (g_featureProfile == FeatureData::Profile::os227 || layout->reflected);
+					if (modern && world != g_outdoorFeatureDataWorld) {
 						g_outdoorPairValid = false;
 						g_outdoorSnowSRVsValid = false;
 					}
@@ -3217,8 +3470,8 @@ namespace Portal::NativeRenderLite
 						g_outdoorFeatureDataLogged = true;
 						g_outdoorFeatureDataLoggedIBL = iblEn;
 						if (Config::Get().verboseLog) {
-							logger::info("[NativeMask] Captured outdoor CS FeatureData (b6, size=0x{:X}, ibl={}, snow={}, ll={}, aces={})",
-								g_outdoorFeatureDataCpu.size(), iblEn, snowEn, llEn, acesEn);
+							logger::info("[NativeMask] Captured outdoor CS FeatureData (b6, size=0x{:X}, rdef={}, ibl={}, wet={}, snow={}, ll={}, aces={})",
+								g_outdoorFeatureDataCpu.size(), layout->reflected, iblEn, wetEn, snowEn, llEn, acesEn);
 						}
 					}
 				}
@@ -3299,9 +3552,10 @@ namespace Portal::NativeRenderLite
 			if (gen == 0) {
 				return nullptr;
 			}
-			const bool different = g_featureProfile == FeatureData::Profile::os227 && g_extLightFrame.differentWeather;
+			const bool different = g_extLightFrame.differentWeather;
+			const bool rainy = g_extLightFrame.targetRainy;
 			if (g_extFeatureDataReady && g_extFeatureDataCB && gen == g_extFeatureDataBuiltGen &&
-				g_builtForDifferentWeather == different) {
+				g_builtForDifferentWeather == different && g_builtForRainy == rainy) {
 				return g_extFeatureDataCB;
 			}
 
@@ -3314,7 +3568,7 @@ namespace Portal::NativeRenderLite
 				local = g_csFeatureDataCpu;
 			}
 
-			const auto* layout = ValidateFeatureDataLayout(local);
+			const auto layout = ResolveFeatureDataLayout(local);
 			if (!layout) {
 				if (!g_csFeatureDataInvariantFailed) {
 					g_csFeatureDataInvariantFailed = true;
@@ -3327,16 +3581,21 @@ namespace Portal::NativeRenderLite
 				return nullptr;
 			}
 
-			g_csLinearLighting = FeatureData::Read(local, layout->linear) != 0;
-			g_csACEScg = FeatureData::Read(local, layout->linear + 4) != 0;
-			const bool modern = g_featureProfile == FeatureData::Profile::os227;
+			if (layout->hasLinear) {
+				g_csLinearLighting = FeatureData::Read(local, layout->linear + layout->linearEnable) != 0;
+				g_csACEScg = FeatureData::Read(local, layout->linear + layout->linearAces) != 0;
+			}
+			const bool modern = (g_featureProfile == FeatureData::Profile::os227 || layout->reflected);
+			const auto srcLayout = g_outdoorFeatureDataCpu.empty() ? std::nullopt : ResolveFeatureDataLayout(g_outdoorFeatureDataCpu);
 			const bool worldMatch = modern ? (a_door.worldSpace && a_door.worldSpace == g_outdoorFeatureDataWorld) :
 				(!g_outdoorFeatureDataWorld || !a_door.worldSpace || a_door.worldSpace == g_outdoorFeatureDataWorld);
 			const auto exterior = MulMatVec(Transpose3(a_door.toSourceRotate), a_door.center - a_door.toSourceTranslate);
-			const auto result = FeatureData::Build(g_featureProfile, local, g_outdoorFeatureDataCpu, {
-				exterior.x - a_door.center.x, exterior.y - a_door.center.y, a_door.center.z - exterior.z,
-				worldMatch, g_outdoorEnvIBLSRV && g_outdoorSkyIBLSRV && (!modern || g_outdoorPairValid),
-				g_outdoorSnowSRVsValid && g_outdoorSnowSRVs[0] && g_outdoorSnowSRVs[6], different });
+			const auto result = FeatureData::BuildWithLayout(*layout, srcLayout ? &*srcLayout : nullptr, modern,
+				local, g_outdoorFeatureDataCpu, {
+					exterior.x - a_door.center.x, exterior.y - a_door.center.y, a_door.center.z - exterior.z,
+					worldMatch, g_outdoorEnvIBLSRV && g_outdoorSkyIBLSRV && (!modern || g_outdoorPairValid),
+					g_outdoorSnowSRVsValid && g_outdoorSnowSRVs[0] && g_outdoorSnowSRVs[6],
+					modern && different, rainy, g_extLightFrame.rainIntensity });
 			if (!result.valid) return nullptr;
 
 			const UINT neededSize = static_cast<UINT>(local.size());
@@ -3379,18 +3638,22 @@ namespace Portal::NativeRenderLite
 			g_extFeatureDataBuiltGen = gen;
 			g_extFeatureDataReady = true;
 			g_builtForDifferentWeather = different;
+			g_builtForRainy = rainy;
 			g_extFeatureHasIBL = result.useIBL;
 			g_extFeatureHasSnow = result.useSnow;
+			if (result.useWetness) {
+				++g_stats.csWetnessSwaps;
+			}
 			if (!g_csFeatureDataLogged) {
 				g_csFeatureDataLogged = true;
 				if (Config::Get().verboseLog) {
-					logger::info("[NativeMask] CS FeatureData (b6) exterior override active (size=0x{:X}, outdoorSnap={}, ibl={}, snow={}, snowZShift={:.1f}, mapOff=({:.4f},{:.4f}))",
-						neededSize, result.outdoor, result.useIBL, result.useSnow, result.snowZ, result.mapX, result.mapY);
-					if (modern) {
-						logger::info("[DoorB6] view={} bytes=0x{:X} snapshot={} differentWeather={} ibl={} fog={} snow={} linear={} aces={}",
-							a_door.weatherView, neededSize, result.outdoor, different, result.useIBL, FeatureData::Read(local, layout->fog),
-							result.useSnow, g_csLinearLighting, g_csACEScg);
-					}
+					const auto fogOn = layout->hasFog ? FeatureData::Read(local, layout->fog + layout->fogEnable) : 0u;
+					logger::info("[NativeMask] CS FeatureData (b6) exterior override active (size=0x{:X}, rdef={}, outdoorSnap={}, ibl={}, wet={}, rrOff={}, snow={}, snowZShift={:.1f}, mapOff=({:.4f},{:.4f}))",
+						neededSize, layout->reflected, result.outdoor, result.useIBL, result.useWetness, result.disabledRainRefraction,
+						result.useSnow, result.snowZ, result.mapX, result.mapY);
+					logger::info("[DoorB6] view={} bytes=0x{:X} rdef={} snapshot={} differentWeather={} rainy={} ibl={} wet={} rrOff={} fog={} snow={} linear={} aces={}",
+						a_door.weatherView, neededSize, layout->reflected, result.outdoor, different, rainy, result.useIBL,
+						result.useWetness, result.disabledRainRefraction, fogOn, result.useSnow, g_csLinearLighting, g_csACEScg);
 				}
 			}
 			return g_extFeatureDataCB;
@@ -3409,6 +3672,12 @@ namespace Portal::NativeRenderLite
 			ID3D11Buffer*             prevVSCB5 = nullptr;
 			bool                      swappedPSCB6 = false;
 			ID3D11Buffer*             prevPSCB6 = nullptr;
+			bool                      swappedVSCB6 = false;
+			ID3D11Buffer*             prevVSCB6 = nullptr;
+			bool                      swappedPSCB7 = false;
+			ID3D11Buffer*             prevPSCB7 = nullptr;
+			bool                      swappedVSCB7 = false;
+			ID3D11Buffer*             prevVSCB7 = nullptr;
 			bool                      swappedIBLSRVs = false;
 			ID3D11ShaderResourceView* prevIBLSRVs[2]{};
 			bool                      swappedSnowSRVs = false;
@@ -3482,6 +3751,33 @@ namespace Portal::NativeRenderLite
 					g_bound.prevPSCB6 = nullptr;
 				}
 			}
+			if (std::exchange(g_bound.swappedVSCB6, false)) {
+				if (auto* ctx = DrawingContext()) {
+					ctx->VSSetConstantBuffers(6, 1, &g_bound.prevVSCB6);
+				}
+				if (g_bound.prevVSCB6) {
+					g_bound.prevVSCB6->Release();
+					g_bound.prevVSCB6 = nullptr;
+				}
+			}
+			if (std::exchange(g_bound.swappedPSCB7, false)) {
+				if (auto* ctx = DrawingContext()) {
+					ctx->PSSetConstantBuffers(7, 1, &g_bound.prevPSCB7);
+				}
+				if (g_bound.prevPSCB7) {
+					g_bound.prevPSCB7->Release();
+					g_bound.prevPSCB7 = nullptr;
+				}
+			}
+			if (std::exchange(g_bound.swappedVSCB7, false)) {
+				if (auto* ctx = DrawingContext()) {
+					ctx->VSSetConstantBuffers(7, 1, &g_bound.prevVSCB7);
+				}
+				if (g_bound.prevVSCB7) {
+					g_bound.prevVSCB7->Release();
+					g_bound.prevVSCB7 = nullptr;
+				}
+			}
 			if (std::exchange(g_bound.swappedIBLSRVs, false)) {
 				if (auto* ctx = DrawingContext()) {
 					ctx->PSSetShaderResources(76, 2, g_bound.prevIBLSRVs);
@@ -3512,7 +3808,9 @@ namespace Portal::NativeRenderLite
 			bool                   a_wantVSB5,
 			bool                   a_wantIBL,
 			bool                   a_wantSnow,
-			bool                   a_rescuePerShaderSnow) noexcept
+			bool                   a_rescuePerShaderSnow,
+			bool                   a_wantVSB6 = false,
+			bool                   a_clearB7 = false) noexcept
 		{
 			if (!a_ctx || g_dropDraws || !g_csLoaded) {
 				return;
@@ -3545,6 +3843,34 @@ namespace Portal::NativeRenderLite
 				a_ctx->PSSetConstantBuffers(6, 1, &extB6);
 				g_bound.swappedPSCB6 = true;
 				++g_stats.csFeatureSwaps;
+				if (a_wantVSB6) {
+					if (g_bound.prevVSCB6) {
+						g_bound.prevVSCB6->Release();
+						g_bound.prevVSCB6 = nullptr;
+					}
+					a_ctx->VSGetConstantBuffers(6, 1, &g_bound.prevVSCB6);
+					a_ctx->VSSetConstantBuffers(6, 1, &extB6);
+					g_bound.swappedVSCB6 = true;
+				}
+			}
+			if (a_clearB7) {
+				ID3D11Buffer* nullCB = nullptr;
+				if (g_bound.prevPSCB7) {
+					g_bound.prevPSCB7->Release();
+					g_bound.prevPSCB7 = nullptr;
+				}
+				a_ctx->PSGetConstantBuffers(7, 1, &g_bound.prevPSCB7);
+				a_ctx->PSSetConstantBuffers(7, 1, &nullCB);
+				g_bound.swappedPSCB7 = true;
+				if (g_bound.prevVSCB7) {
+					g_bound.prevVSCB7->Release();
+					g_bound.prevVSCB7 = nullptr;
+				}
+				a_ctx->VSGetConstantBuffers(7, 1, &g_bound.prevVSCB7);
+				a_ctx->VSSetConstantBuffers(7, 1, &nullCB);
+				g_bound.swappedVSCB7 = true;
+			}
+			if (g_bound.swappedPSCB6) {
 
 				if (a_wantIBL && g_extFeatureHasIBL && g_outdoorEnvIBLSRV && g_outdoorSkyIBLSRV) {
 					for (auto*& s : g_bound.prevIBLSRVs) {
@@ -4241,6 +4567,248 @@ namespace Portal::NativeRenderLite
 			static inline REL::Relocation<decltype(Thunk)> func;
 		};
 
+		// ---- Universal doorway-clipped native precipitation (SE 1.5.97) ----
+		// Creates and ticks a private BSGeometry using SkyrimSE's native Precip_CreateGeom (ID 18106) and
+		// Precip_TickGeom (ID 18107), attached to the sky/weather camera-centered PrecipRootNode (ID 517010)
+		// without touching sky->currentWeather or sky->precip. ParticleSetupHook clips every particle quad
+		// against the 5 doorway planes via DoorClip so rain/snow renders outside the doorway and never leaks
+		// inside the room (works across Vanilla, ENB, CS 1.x, OS 2.27, DIAL and non-DIAL setups).
+		struct DoorPrecipState
+		{
+			RE::NiPointer<RE::BSGeometry>      geom;
+			RE::BGSShaderParticleGeometryData* data = nullptr;
+			RE::NiNode*                        attachedRoot = nullptr;
+			RE::FormID                         loggedWeather = 0;
+			bool                               prologuesVerified = false;
+			bool                               available = false;
+		} g_doorPrecip;
+
+		[[nodiscard]] RE::NiNode* GetNativePrecipRootNode() noexcept
+		{
+			if (!REL::Module::IsSE()) return nullptr;
+			static REL::Relocation<RE::NiPointer<RE::NiNode>*> s_root{ REL::ID(517010) };
+			return s_root.address() ? s_root->get() : nullptr;
+		}
+
+		[[nodiscard]] bool VerifyNativePrecipProcs() noexcept
+		{
+			if (g_doorPrecip.prologuesVerified) return g_doorPrecip.available;
+			g_doorPrecip.prologuesVerified = true;
+			if (!REL::Module::IsSE()) {
+				g_doorPrecip.available = false;
+				return false;
+			}
+			const auto createAddr = REL::ID(18106).address();
+			const auto tickAddr = REL::ID(18107).address();
+			const auto* cBytes = reinterpret_cast<const std::uint8_t*>(createAddr);
+			const auto* tBytes = reinterpret_cast<const std::uint8_t*>(tickAddr);
+			const bool ok = cBytes && tBytes &&
+				cBytes[0] == 0x48 && cBytes[1] == 0x8B && cBytes[2] == 0xC4 &&
+				tBytes[0] == 0x48 && tBytes[1] == 0x85 && tBytes[2] == 0xC9;
+			g_doorPrecip.available = ok;
+			if (!ok) {
+				logger::warn("[DoorPrecip] Native precipitation prologue verification failed; doorway rain/snow disabled");
+			}
+			return ok;
+		}
+
+		void CleanupDoorwayPrecipitation() noexcept
+		{
+			if (!g_doorPrecip.geom) {
+				g_doorPrecip.data = nullptr;
+				g_doorPrecip.attachedRoot = nullptr;
+				g_doorPrecip.loggedWeather = 0;
+				return;
+			}
+			if (auto* parent = g_doorPrecip.geom->parent) {
+				if (parent == g_doorPrecip.attachedRoot || parent == GetNativePrecipRootNode()) {
+					parent->DetachChild(g_doorPrecip.geom.get());
+				}
+			}
+			g_doorPrecip.geom.reset();
+			g_doorPrecip.data = nullptr;
+			g_doorPrecip.attachedRoot = nullptr;
+			g_doorPrecip.loggedWeather = 0;
+		}
+
+		void UpdateDoorwayPrecipitation(const std::optional<DoorwayMaskSpec>& a_door, bool a_menuOpen) noexcept
+		{
+			if (!g_ready || !a_door || !a_door->isExterior || !g_inInteriorThisFrame ||
+				!g_extLightFrame.valid || !Config::Get().nativeClipMask ||
+				g_health.autoDisabled.load(std::memory_order_relaxed)) {
+				CleanupDoorwayPrecipitation();
+				return;
+			}
+			if (a_menuOpen) {
+				if (g_doorPrecip.geom) g_doorPrecip.geom->SetAppCulled(true);
+				return;
+			}
+			auto* targetWeather = g_extLightFrame.targetWeather;
+			auto* precipData = targetWeather ? targetWeather->precipitationData : nullptr;
+			if (!precipData ||
+				precipData->data.size() < static_cast<std::uint32_t>(RE::BGSShaderParticleGeometryData::DataID::kTotal)) {
+				CleanupDoorwayPrecipitation();
+				return;
+			}
+			// If native sky precipitation is already actively unculled indoors (rare custom mod), avoid duplicating it.
+			if (auto* sky = RE::Sky::GetSingleton();
+				sky && sky->precip && sky->precip->currentPrecip &&
+				!sky->precip->currentPrecip->GetAppCulled()) {
+				CleanupDoorwayPrecipitation();
+				return;
+			}
+			if (!VerifyNativePrecipProcs()) {
+				return;
+			}
+			auto* root = GetNativePrecipRootNode();
+			auto* cam = RE::Main::WorldRootCamera();
+			if (!root || !cam) {
+				CleanupDoorwayPrecipitation();
+				return;
+			}
+
+			using DataID = RE::BGSShaderParticleGeometryData::DataID;
+			const float rawBox = static_cast<float>(precipData->data[static_cast<std::size_t>(DataID::kBoxSize)].i);
+			const float boxSize = std::clamp(rawBox > 1.0f ? rawBox : 2000.0f, 200.0f, 16000.0f);
+			float density = precipData->data[static_cast<std::size_t>(DataID::kParticleDensity)].f;
+			if (!std::isfinite(density) || std::fabs(density) <= 1e-5f) {
+				density = 1.0f;
+			}
+			density = std::clamp(density, 0.05f, 10.0f);
+			const float windSpeedScaled = (static_cast<float>(targetWeather->data.windSpeed) / 255.0f) * 500.0f;
+			const auto* sky = RE::Sky::GetSingleton();
+			float extWindAngle = sky ? sky->windAngle : 0.0f;
+			if (!std::isfinite(extWindAngle)) extWindAngle = 0.0f;
+			// Rotate exterior wind direction into host space using the doorway rotation yaw.
+			const float yawShift = std::atan2(a_door->toSourceRotate.entry[1][0], a_door->toSourceRotate.entry[0][0]);
+			const float windAngle = extWindAngle + (std::isfinite(yawShift) ? yawShift : 0.0f);
+
+			if (!g_doorPrecip.geom || g_doorPrecip.data != precipData || g_doorPrecip.geom->parent != root) {
+				CleanupDoorwayPrecipitation();
+				using CreateFn = void (*)(RE::BGSShaderParticleGeometryData*, float, float, RE::NiPointer<RE::BSGeometry>*);
+				static REL::Relocation<CreateFn> createGeom{ REL::ID(18106) };
+				createGeom(precipData, windSpeedScaled, windAngle, &g_doorPrecip.geom);
+				if (!g_doorPrecip.geom) {
+					return;
+				}
+				root->AttachChild(g_doorPrecip.geom.get(), true);
+				g_doorPrecip.data = precipData;
+				g_doorPrecip.attachedRoot = root;
+			}
+
+			g_doorPrecip.geom->SetAppCulled(false);
+			float dt = RE::Main::QFrameAnimTime();
+			if (!std::isfinite(dt) || dt < 0.0f) dt = 0.0f;
+			if (dt > 0.1f) dt = 0.1f;
+
+			using TickFn = void (*)(RE::BSGeometry*, RE::NiCamera*, float, float, float, float, float);
+			static REL::Relocation<TickFn> tickGeom{ REL::ID(18107) };
+			tickGeom(g_doorPrecip.geom.get(), cam, dt, boxSize, density, windSpeedScaled, windAngle);
+
+			// Neutralize stale/zero indoor precipitation occlusion texture (TexPrecipitationOcclusionTexture):
+			// Particle.hlsl evaluates (-z + tex.x - underwater < 0 => discard). Setting row2 = (0,0,0,-2) gives
+			// z = -2.0 so -z + tex.x - underwater >= 1.0 > 0 across Vanilla, CS, OS and ENB.
+			if (auto* prop = g_doorPrecip.geom->GetGeometryRuntimeData().properties[1].get()) {
+				if (auto* pProp = netimmerse_cast<RE::BSParticleShaderProperty*>(prop)) {
+					if (auto* baseEm = pProp->particleEmitter;
+						baseEm && (baseEm->emitterType.get() == RE::BSParticleShaderEmitter::EMITTER_TYPE::kRain ||
+						           baseEm->emitterType.get() == RE::BSParticleShaderEmitter::EMITTER_TYPE::kSnow)) {
+						auto* cube = static_cast<RE::BSParticleShaderCubeEmitter*>(baseEm);
+						std::memset(&cube->occlusionProjection, 0, sizeof(cube->occlusionProjection));
+						cube->occlusionProjection.m[2][3] = -2.0f;
+						cube->occlusionProjection.m[3][3] = 1.0f;
+					}
+				}
+			}
+
+			if (g_doorPrecip.loggedWeather != targetWeather->GetFormID()) {
+				g_doorPrecip.loggedWeather = targetWeather->GetFormID();
+				if (Config::Get().verboseLog) {
+					const auto pType = precipData->data[static_cast<std::size_t>(DataID::kParticleType)].i;
+					logger::info("[DoorPrecip] active weather={:08X} precip={:08X} type={} box={:.0f} density={:.2f} wind={:.1f}",
+						targetWeather->GetFormID(), precipData->GetFormID(), pType == 0u ? "rain" : "snow",
+						boxSize, density, windSpeedScaled);
+				}
+			}
+		}
+
+		struct ParticleSetupHook
+		{
+			static void Thunk(RE::BSShader* a_shader, RE::BSRenderPass* a_pass, std::uint32_t a_flags)
+			{
+				UnbindPass();
+				g_job.active = false;
+				g_job.skip = false;
+				g_job.window.count = 0;
+
+				const bool isDoorPrecip = g_doorPrecip.geom && a_pass && a_pass->geometry == g_doorPrecip.geom.get();
+				if (!isDoorPrecip) {
+					func(a_shader, a_pass, a_flags);
+					return;
+				}
+
+				std::optional<DoorwayMaskSpec> door;
+				if (g_ready) {
+					std::scoped_lock lock(g_stateLock);
+					door = g_door;
+				}
+				const bool canClip = door && door->isExterior && g_inInteriorThisFrame &&
+					g_extLightFrame.valid && InWorldPass() &&
+					Config::Get().nativeClipMask &&
+					!g_health.autoDisabled.load(std::memory_order_relaxed);
+				if (!canClip) {
+					func(a_shader, a_pass, a_flags);
+					g_dropDraws = true;
+					EnsureContextHooks(DrawingContext());
+					return;
+				}
+
+				WorldPlane planes[kPlanesPerPiece]{};
+				const bool planesOk = BuildDoorwayPlanes(*door, CurrentPosAdjust(), planes) && UpdateClipTransform(*door);
+				if (planesOk && SetPiece(g_job.window.regions[0], planes, kPlanesPerPiece)) {
+					g_job.window.count = 1;
+					g_job.active = true;
+				}
+
+				{
+					const ScopedExteriorLightingSwap extLightSwap(a_pass, Config::Get().exteriorLightingSwap);
+					func(a_shader, a_pass, a_flags);
+				}
+
+				auto* ctx = DrawingContext();
+				if (!g_job.active || !ctx) {
+					g_dropDraws = true;
+					EnsureContextHooks(ctx);
+					return;
+				}
+
+				// ENB / third-party shader safety: never clobber an external GS already bound on the particle pass.
+				ID3D11GeometryShader* existingGS = nullptr;
+				ctx->GSGetShader(&existingGS, nullptr, nullptr);
+				if (existingGS) {
+					existingGS->Release();
+					g_dropDraws = true;
+					EnsureContextHooks(ctx);
+					return;
+				}
+
+				BindPass(a_pass, "Particle");
+				if (!g_bound.cut || g_dropDraws) {
+					g_dropDraws = true;
+					EnsureContextHooks(ctx);
+					return;
+				}
+
+				++g_stats.precipDraws;
+				if (g_csLoaded && Config::Get().exteriorLightingSwap) {
+					// Particle.hlsl reads SharedData (VS/PS b5), FeatureData (VS/PS b6, with RainRefraction=0),
+					// IBL (t76/t77), and RainDrawData (b7, cleared so stale outdoor RainTestDepth never discards).
+					BindExtCSPass(ctx, *door, true, true, false, false, true, true);
+				}
+			}
+			static inline REL::Relocation<decltype(Thunk)> func;
+		};
+
 		struct RenderWorldHook
 		{
 			static void Thunk(bool a_menuOpen)
@@ -4250,6 +4818,7 @@ namespace Portal::NativeRenderLite
 				// Select before the viewport budget and enclose both inner checkpoints.
 				const MotionProbe::View observe(std::chrono::steady_clock::now(), &RemoteCellLite::PrepareWorldMotion);
 				if (g_resetOutdoorCSResources.exchange(false, std::memory_order_acq_rel)) {
+					CleanupDoorwayPrecipitation();
 					ReleaseOutdoorCSResourcesOnRenderThread();
 				}
 				if (g_invalidateDoorCache.exchange(false, std::memory_order_acq_rel)) {
@@ -4311,7 +4880,11 @@ namespace Portal::NativeRenderLite
 					RefreshMergedExteriorFrame(*door);
 				} else {
 					g_extLightFrame.valid = false;
+					g_extLightFrame.targetWeather = nullptr;
+					g_extLightFrame.targetRainy = false;
+					g_extLightFrame.rainIntensity = 0.0f;
 				}
+				UpdateDoorwayPrecipitation(door, a_menuOpen);
 
 				const auto worldKey = InteriorActors::frames.BeginWorld();
 				const bool traceView = !a_menuOpen && !g_viewProbe.active;
@@ -4562,6 +5135,7 @@ namespace Portal::NativeRenderLite
 		ShaderPair<ExtShaderSetupHook<0>, false>::Bind(RE::VTABLE_BSSkyShader[0]);
 		ShaderPair<ExtShaderSetupHook<1>, false>::Bind(RE::VTABLE_BSGrassShader[0]);
 		ShaderPair<ExtShaderSetupHook<2>, false>::Bind(RE::VTABLE_BSWaterShader[0]);
+		ShaderPair<ParticleSetupHook, true>::Bind(RE::VTABLE_BSParticleShader[0]);
 
 		{
 			REL::Relocation<std::uintptr_t> renderWorld{
@@ -4709,13 +5283,19 @@ namespace Portal::NativeRenderLite
 				std::shared_lock lock(g_capturedLock);
 				capturedCount = g_capturedVS.size();
 			}
-			logger::info("[NativeMask] stats cut={} pieces={} leftOut={} whole={} uncut={} uncutNoGS={} dropped={} gsCompiled={} gsFail={} vsSeen={} autoFallback={} vsCap={} vsVso={} vsRaw={} vsSkip={} captured={} badLights={} extLightSwaps={} csB5Swaps={} csB6Swaps={} csIBLSwaps={} csSnowSwaps={} snowRescues={} csSkySwaps={} atmoComp={} skyBackdrops={}",
+			std::size_t rdefCount = 0;
+			{
+				std::shared_lock lock(g_reflectedFeatureLock);
+				rdefCount = g_reflectedFeatureLayouts.size();
+			}
+			logger::info("[NativeMask] stats cut={} pieces={} leftOut={} whole={} uncut={} uncutNoGS={} dropped={} gsCompiled={} gsFail={} vsSeen={} autoFallback={} vsCap={} vsVso={} vsRaw={} vsSkip={} captured={} badLights={} extLightSwaps={} csB5Swaps={} csB6Swaps={} csIBLSwaps={} csWetSwaps={} csSnowSwaps={} snowRescues={} csSkySwaps={} precipDraws={} rdefLayouts={} atmoComp={} skyBackdrops={}",
 				g_stats.drawsCut, g_stats.piecesDrawn, g_stats.passesLeftOut, g_stats.passesWhole,
 				g_stats.drawsUncut, g_stats.drawsUncutNoGS, g_stats.drawsDropped, g_stats.gsCompiled, g_stats.gsFailed, g_shaders.byBoundVS.size(),
 				g_health.autoDisabled.load(std::memory_order_relaxed),
 				g_stats.vsCaptured, g_stats.vsDiskFallback, g_stats.vsRawFallback, g_stats.vsMismatchSkipped, capturedCount,
 				g_stats.badLightsSanitized, g_stats.extLightSwaps, g_stats.csSharedSwaps, g_stats.csFeatureSwaps,
-				g_stats.csIBLSwaps, g_stats.csSnowSwaps, g_stats.csSnowFlagRescues, g_stats.csSkySwaps, g_stats.atmoCompositesDrawn, g_stats.skyBackdropsDrawn);
+				g_stats.csIBLSwaps, g_stats.csWetnessSwaps, g_stats.csSnowSwaps, g_stats.csSnowFlagRescues, g_stats.csSkySwaps,
+				g_stats.precipDraws, rdefCount, g_stats.atmoCompositesDrawn, g_stats.skyBackdropsDrawn);
 		}
 		g_stats.passesCut = 0;
 		g_stats.passesLeftOut = 0;
@@ -4734,9 +5314,11 @@ namespace Portal::NativeRenderLite
 		g_stats.csSharedSwaps = 0;
 		g_stats.csFeatureSwaps = 0;
 		g_stats.csIBLSwaps = 0;
+		g_stats.csWetnessSwaps = 0;
 		g_stats.csSnowSwaps = 0;
 		g_stats.csSnowFlagRescues = 0;
 		g_stats.csSkySwaps = 0;
+		g_stats.precipDraws = 0;
 		g_stats.atmoCompositesDrawn = 0;
 		g_stats.skyBackdropsDrawn = 0;
 		ResetClipHealthWindow();

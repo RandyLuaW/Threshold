@@ -1597,13 +1597,100 @@ static void TestWeather()
 		CHECK(Select(true, true, bad, 2, &stale) == Choice::legacy);
 	CHECK(!Decode({}));
 	CHECK(!Decode(std::vector<unsigned char>(316331)));
+	// Universal DIAL_Marker VMAD parser + transition guard tests.
+	auto buildSyntheticDialEsp = [](std::uint16_t objFmt, std::uint32_t refrFid, std::uint32_t pairCount) {
+		std::vector<unsigned char> esp;
+		auto pushU8 = [&](std::uint8_t v) { esp.push_back(v); };
+		auto pushU16 = [&](std::uint16_t v) {
+			unsigned char b[2]; std::memcpy(b, &v, 2); esp.insert(esp.end(), b, b + 2);
+		};
+		auto pushU32 = [&](std::uint32_t v) {
+			unsigned char b[4]; std::memcpy(b, &v, 4); esp.insert(esp.end(), b, b + 4);
+		};
+		auto pushStr = [&](std::string_view s) { esp.insert(esp.end(), s.begin(), s.end()); };
+		auto pushRecHdr = [&](const char tag[4], std::uint32_t sz, std::uint32_t flags, std::uint32_t fid) {
+			pushStr({ tag, 4 }); pushU32(sz); pushU32(flags); pushU32(fid); pushU32(0); pushU32(0);
+		};
+		// TES4 with MAST Skyrim.esm + DIAL.esp
+		std::vector<unsigned char> tes4Body;
+		auto addMast = [&](const char* name) {
+			const auto len = static_cast<std::uint16_t>(std::strlen(name) + 1);
+			tes4Body.insert(tes4Body.end(), { 'M','A','S','T' });
+			unsigned char lb[2]; std::memcpy(lb, &len, 2); tes4Body.insert(tes4Body.end(), lb, lb + 2);
+			tes4Body.insert(tes4Body.end(), name, name + len);
+		};
+		addMast("Skyrim.esm");
+		addMast("DIAL.esp");
+		pushRecHdr("TES4", static_cast<std::uint32_t>(tes4Body.size()), 0, 0);
+		esp.insert(esp.end(), tes4Body.begin(), tes4Body.end());
+
+		// Build VMAD payload with mixed-case DIAL_MarkerScript and all property types
+		std::vector<unsigned char> vmad;
+		auto vU8 = [&](std::uint8_t v) { vmad.push_back(v); };
+		auto vU16 = [&](std::uint16_t v) { unsigned char b[2]; std::memcpy(b, &v, 2); vmad.insert(vmad.end(), b, b + 2); };
+		auto vU32 = [&](std::uint32_t v) { unsigned char b[4]; std::memcpy(b, &v, 4); vmad.insert(vmad.end(), b, b + 4); };
+		auto vWStr = [&](std::string_view s) { vU16(static_cast<std::uint16_t>(s.size())); vmad.insert(vmad.end(), s.begin(), s.end()); };
+		auto vObj = [&](std::uint32_t fid) {
+			if (objFmt == 2) { vU32(0xFFFF0000u); vU32(fid); }
+			else { vU32(fid); vU32(0x0000FFFFu); }
+		};
+		vU16(5); vU16(objFmt); vU16(1); // version=5, objFmt, 1 script
+		vWStr("dial_markerscript"); vU8(0); vU16(5); // 5 props
+		vWStr("PlayerRef"); vU8(1); vU8(1); vObj(0x00000014u);
+		vWStr("DIAL_Weather"); vU8(5); vU8(1); vU8(0);
+		vWStr("Note"); vU8(2); vU8(1); vWStr("ok");
+		vWStr("dialweathers"); vU8(11); vU8(1); vU32(pairCount);
+		for (std::uint32_t i = 0; i < pairCount; ++i) vObj(0x02001000u + i); // self index (2)
+		vWStr("Weathers"); vU8(11); vU8(1); vU32(pairCount);
+		for (std::uint32_t i = 0; i < pairCount; ++i) vObj(0x000C8220u + i); // Skyrim.esm index (0)
+
+		std::vector<unsigned char> refrBody;
+		refrBody.insert(refrBody.end(), { 'V','M','A','D' });
+		const auto vlen = static_cast<std::uint16_t>(vmad.size());
+		unsigned char vb[2]; std::memcpy(vb, &vlen, 2); refrBody.insert(refrBody.end(), vb, vb + 2);
+		refrBody.insert(refrBody.end(), vmad.begin(), vmad.end());
+
+		const std::uint32_t refrTotal = 24u + static_cast<std::uint32_t>(refrBody.size());
+		pushRecHdr("GRUP", 24u + refrTotal, 0, 0);
+		pushRecHdr("REFR", static_cast<std::uint32_t>(refrBody.size()), 0x400u, refrFid);
+		esp.insert(esp.end(), refrBody.begin(), refrBody.end());
+		return esp;
+	};
+	for (const auto fmt : { std::uint16_t(2), std::uint16_t(1) }) {
+		const auto bytes = buildSyntheticDialEsp(fmt, fmt == 2 ? 0x01000E12u : 0x02009999u, 3u);
+		const auto raw = DecodePlugin(bytes, "DIAL_Custom.esp", kDialMarkerLocalFormID);
+		CHECK(raw && raw->files.size() == 3 && raw->files[2] == "DIAL_Custom.esp" && raw->rows.size() == 3);
+		const auto resolved = ResolvePlugin(*raw, [](std::uint32_t local, std::string_view plugin) -> std::uint32_t {
+			if (plugin == "Skyrim.esm") return local;
+			if (plugin == "DIAL_Custom.esp") return 0xFE010000u | (local & 0xFFFu);
+			return 0u;
+		});
+		CHECK(resolved && resolved->size() == 3 && (*resolved)[0].host == 0xFE010000u && (*resolved)[0].outside == 0x000C8220u);
+	}
+	// Transition guard: DIAL entry snap window holds outgoing outdoor storm weather instead of flashing sunny.
+	const State dialEntry{ 0xFE11F859u, 0x000C8220u, 0u, 0.05f };
+	const State stormSnap{ 0x000C8220u, 0u, 0u, 1.0f };
+	const auto entryRes = ResolveTarget(true, true, dialEntry, 0x6A0053BEu, 0u, true, &stormSnap);
+	CHECK(entryRes.choice == Choice::matched && entryRes.target == 0x000C8220u && entryRes.fromOutgoing);
+	// DIAL mid-interior weather transition tracks outdoor pair smoothly.
+	const State dialMidLow{ 0xFE000002u, 0xFE000001u, 0u, 0.25f };
+	const auto midLow = ResolveTarget(true, true, dialMidLow, 0x00000020u, 0x00000010u, false, &stormSnap);
+	CHECK(midLow.choice == Choice::different && midLow.target == 0x00000010u && !midLow.fromOutgoing);
+	const State dialMidHigh{ 0xFE000002u, 0xFE000001u, 0u, 0.75f };
+	const auto midHigh = ResolveTarget(true, true, dialMidHigh, 0x00000020u, 0x00000010u, false, &stormSnap);
+	CHECK(midHigh.choice == Choice::different && midHigh.target == 0x00000020u && !midHigh.fromOutgoing);
+	// Non-DIAL vanilla interior still surfaces direct sky weather target for precipitation & wetness.
+	const State vanillaStorm{ 0x000C8220u, 0u, 0u, 1.0f };
+	const auto vanillaRes = ResolveTarget(true, true, vanillaStorm, 0u, 0u, false, nullptr);
+	CHECK(vanillaRes.choice == Choice::legacy && vanillaRes.target == 0x000C8220u && !vanillaRes.fromOutgoing);
+
 	Schedule s;
 	CHECK(!s.Due(49) && s.Due(50) && !s.Due(50));
 	CHECK(s.Due(1100) && !s.Due(1101) && !s.Done());
 	CHECK(s.Due(5000) && s.Done() && !s.Due(5050));
 	Schedule expired;
 	CHECK(!expired.Due(6000) && expired.Done());
-	std::printf("Weather PASS: scope, override, blend, snapshots, missing, opt-out, version, deadlines\n");
+	std::printf("Weather PASS: universal VMAD, transition guard, non-DIAL target, scope, override, blend, deadlines\n");
 }
 
 // Optional fixture. Supply a local ESP, seven runtime master prefixes and

@@ -2,6 +2,22 @@
 
 All notable changes to **Threshold** are documented in this file.
 
+## [1.0.3] — 2026-12-22
+
+Universal weather/precipitation and multi-door physics bug-fix update built on `1.0.2` (verified in game on SE `1.5.97`, including weather/precipitation/RDEF and the multi-door same-destination fix; AE `1.6.x` / `1.7.x` remain experimental and unverified in game), packaged inside a single multi-runtime FOMOD installer.
+
+- **Fixed multi-door same-destination preview physics reset (`PreviewPhysics.h`, `RemoteCellLite.{h,cpp}`, `Scanner.cpp`):**
+  - Previously, in interiors with multiple load doors sharing the same destination cell (such as the Bannered Mare's back door `0005D6A5` and front door `00016072` both targeting Whiterun `0001A276`), pre-attaching through one door and then opening the other caused `ExteriorPreview::MergedRoute` to reject `m->sourceDoorID != g_heldDoor` and call `ReleaseExterior()`, tearing down restored static floor collision and leaving outdoor NPCs floating/sliding (same class of issue also affected multi-entrance interiors in `RoomPreview`).
+  - Added `InnStep::MergedDoorRoute` / `CanRetargetHeldDoor` and `RemoteCellLite::RetargetHeldDoor`, updating `Scanner::Tick` (`alreadyHeld`), `MergeToWorld`, `ExteriorPreview::{MergedRoute,Start,Step}`, and `RoomPreview::{Start,Take}` so switching to another door targeting the same already-held cell retargets cleanly and reuses existing restored floor collision without teardown.
+- **Universal outdoor weather decoding, DXBC `RDEF` shader discovery & doorway precipitation (`WeatherPolicy.h`, `WeatherPreview.{h,cpp}`, `FeatureData.h`, `NativeRenderLite.cpp`):**
+  - `WeatherPolicy::DecodePlugin` generically decodes `DIAL` plugin `VMAD` weather-pair mappings (verified on `DIAL_NAT.esp`, 80 pairs) instead of relying solely on hardcoded tables.
+  - `FeatureData::Reflect` hooks `ID3D11Device::CreatePixelShader` (alongside the existing guarded `CreateVertexShader` vtable hook) to automatically reflect `FeatureData` (`b6`) cbuffer offsets (wetness, IBL, fog, rain refraction, snow) from live Pixel Shader DXBC `RDEF` metadata, cached by buffer size with zero per-frame cost.
+  - Added doorway-clipped native rain/snow precipitation (`ParticleSetupHook` on `BSParticleShader` + private native `Precip_CreateGeom` / `Precip_TickGeom` geometry attached to `PrecipRootNode`, clipped against the 5 doorway planes; **SE `1.5.97` only**, safely skipped on AE, and with indoor precipitation occlusion neutralization).
+- **Quiet default logging (`Threshold.ini`, `NativeRenderLite.cpp`, `Scanner.cpp`, `DoorGeometry.cpp`):**
+  - Keeps the streamlined 47-key `Threshold.ini` with all diagnostic/logging switches off by default (`bVerboseLog=0`, `bGpuMotionProbe=0`).
+  - Gated runtime `[DoorPrecip] active` (and `[RemoteCell] Retargeted held ...`) logs behind `bVerboseLog=1`, alongside existing `[DoorLeaf]`, `[DoorSwing]`, `[VerticalDoor]`, and `[RoomPhysics]`/`[ExteriorPhysics]` gates.
+- **Verification note:** Universal weather decoding, RDEF auto-discovery (`0xDE0`/`0xF40`), doorway precipitation (`precipDraws=1216`), and the multi-door same-destination retarget fix were verified in game on SE `1.5.97`. All five offline suites pass (`FrameClipTest`, `DoorSwingTest`, `MotionReadbackTest`, `PortalMenuTest`, `ThresholdRenderTest`). AE `1.6.x` / `1.7.x` builds remain experimental and unverified in game.
+
 ## [1.0.2] — 2026-12-21
 
 Major preview-physics and configuration update built on `1.0.1` (verified in game on SE `1.5.97` across cold-load and warm re-entry exterior cycles; AE `1.6.x` / `1.7.x` remain experimental and unverified in game), packaged inside a single multi-runtime FOMOD installer.

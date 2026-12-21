@@ -69,6 +69,7 @@ namespace Portal::RemoteCellLite
 
 	[[nodiscard]] RE::TESObjectCELL*                     HeldCell() noexcept;
 	[[nodiscard]] RE::FormID                             HeldDoor() noexcept;
+	bool                                                 RetargetHeldDoor(RE::TESObjectREFR* a_door);
 	[[nodiscard]] bool                                   HeldIsExterior() noexcept;
 	[[nodiscard]] RE::TESWorldSpace*                     HeldWorldSpace() noexcept;
 	[[nodiscard]] bool                                   HoldsExteriorGrid(const RE::TESWorldSpace* a_ws, std::int16_t a_gx, std::int16_t a_gy) noexcept;

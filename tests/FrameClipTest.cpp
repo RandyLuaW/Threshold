@@ -263,6 +263,33 @@ int main()
 			      !Support::LedgeDropSupported(false, 47.4f, true, 0.963f, 25.0f, true, -2584.37f, -2655.51f) &&
 			      !Support::LedgeDropSupported(false, 47.4f, true, 0.963f, miss, true, -2584.37f, -2655.51f),
 			      "LedgeDropSupported accepts verified fixed terrace drops <=256 and rejects chained/vertical/terrain/steep/cliff/NaN drops");
+			// R76 multi-door same-destination regression (Bannered Mare back door 0x0005D6A5 pre-attach -> front door 0x00016072 open).
+			using Route = Trial::MergedDoorRoute;
+			Trial::GridBounds whiterun{};
+			whiterun.Include(5, -3);
+			whiterun.Include(7, -1);
+			Check(whiterun.InsideGrid(25724.f, -7631.f) && !whiterun.InsideGrid(0.f, 0.f),
+			      "Whiterun front exit (0x0001A6F4) lies inside held (6,-2) 3x3 exterior grid");
+			const Route mareFrontStart{ true, true, 0x00016072u, 0x00016072u, 0x00016072u, true, true, true };
+			const Route mareFrontStep{ true, true, 0x00016072u, 0x00016072u, 0u, true, true, true };
+			Check(mareFrontStart.Valid() && mareFrontStep.Valid(),
+			      "sibling exterior door targeting held grid passes MergedDoorRoute on Start and Step");
+			Check(!Route{ false, true, 0x00016072u, 0x00016072u, 0x00016072u, true, true, true }.Valid() &&
+			      !Route{ true, false, 0x00016072u, 0x00016072u, 0x00016072u, true, true, true }.Valid() &&
+			      !Route{ true, true, 0u, 0u, 0u, true, true, true }.Valid() &&
+			      !Route{ true, true, 0x00016072u, 0x0005D6A5u, 0x00016072u, true, true, true }.Valid() &&
+			      !Route{ true, true, 0x00016072u, 0x00016072u, 0x0005D6A5u, true, true, true }.Valid() &&
+			      !Route{ true, true, 0x00016072u, 0x00016072u, 0x00016072u, false, true, true }.Valid() &&
+			      !Route{ true, true, 0x00016072u, 0x00016072u, 0x00016072u, true, false, true }.Valid() &&
+			      !Route{ true, true, 0x00016072u, 0x00016072u, 0x00016072u, true, true, false }.Valid(),
+			      "MergedDoorRoute rejects invalid base/mapping/door-mismatch/host/peer/target");
+			Check(Trial::CanRetargetHeldDoor(true, false, 0x0005D6A5u, 0x00016072u) &&
+			      Trial::CanRetargetHeldDoor(true, false, 0x0005D6A4u, 0x0001A6F4u) &&
+			      !Trial::CanRetargetHeldDoor(false, false, 0x0005D6A5u, 0x00016072u) &&
+			      !Trial::CanRetargetHeldDoor(true, true, 0x0005D6A5u, 0x00016072u) &&
+			      !Trial::CanRetargetHeldDoor(true, false, 0x00016072u, 0x00016072u) &&
+			      !Trial::CanRetargetHeldDoor(true, false, 0x0005D6A5u, 0u),
+			      "CanRetargetHeldDoor switches sibling doors while protecting city gates and unchanged doors");
 		}
 		Check(Support::AcrossEdge(miss, -6.f, 6.f) == 0.f, "paired contacts across a seam");
 		Check(!Support::InRange(Support::AcrossEdge(miss, -7.f, 6.f)) &&

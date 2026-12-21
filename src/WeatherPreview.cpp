@@ -5,43 +5,122 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <string>
+#include <vector>
 
 namespace Portal::WeatherPreview
 {
 	namespace
 	{
-		std::array<Lighting, kCount> table{};
-		std::atomic<bool> ready{ false };
+		std::vector<Lighting> table{};
+		std::vector<Lighting> outsideTable{};
+		std::string           sourcePlugin{};
+		std::atomic<bool>     ready{ false };
 
-		const char* Load()
+		bool StartsWithCI(std::string_view s, std::string_view prefix) noexcept
 		{
-			auto* data = RE::TESDataHandler::GetSingleton();
-			if (!data || (!data->LookupLoadedLightModByName("DIAL_NAT.esp") &&
-				!data->LookupLoadedModByName("DIAL_NAT.esp"))) return "inactive";
-			std::ifstream file("Data\\DIAL_NAT.esp", std::ios::binary | std::ios::ate);
+			if (s.size() < prefix.size()) return false;
+			return Detail::IEquals(s.substr(0, prefix.size()), prefix);
+		}
+
+		const char* LoadFromPlugin(RE::TESDataHandler* data, std::string_view pluginName, std::uint32_t preferredLocal)
+		{
+			const std::string path = std::string("Data\\") + std::string(pluginName);
+			std::ifstream file(path, std::ios::binary | std::ios::ate);
 			if (!file) return "unreadable";
-			const auto rows = ReadMapping(file);
-			if (!rows) return "unsupported";
-			const auto resolved = Resolve(*rows, [&](RE::FormID local, std::string_view plugin) {
+			const auto raw = ReadPlugin(file, pluginName, preferredLocal);
+			if (!raw) return "noDialVmad";
+			const auto resolved = ResolvePlugin(*raw, [&](RE::FormID local, std::string_view plugin) {
 				const auto* weather = data->LookupForm<RE::TESWeather>(local, plugin);
 				return weather ? weather->GetFormID() : 0u;
 			});
 			if (!resolved) return "unresolved";
-			for (std::size_t i = 0; i < table.size(); ++i) {
-				const auto [host, outside] = (*resolved)[i];
-				const auto* weather = RE::TESForm::LookupByID<RE::TESWeather>(outside);
+
+			std::vector<Lighting> built;
+			built.reserve(resolved->size());
+			for (const auto [host, outside] : *resolved) {
+				auto* weather = RE::TESForm::LookupByID<RE::TESWeather>(outside);
 				if (!weather) return "missingWeather";
-				auto& out = table[i];
+				Lighting out{};
 				out.id = outside;
 				out.host = host;
+				out.weather = weather;
 				out.fogData = weather->fogData;
 				std::memcpy(out.colorData, weather->colorData, sizeof(out.colorData));
 				std::memcpy(out.directionalAmbientLightingColors, weather->directionalAmbientLightingColors,
 					sizeof(out.directionalAmbientLightingColors));
+				built.push_back(out);
 			}
-			std::ranges::sort(table, {}, &Lighting::host);
+			std::ranges::sort(built, {}, &Lighting::host);
+
+			std::vector<Lighting> byOut = built;
+			std::ranges::sort(byOut, {}, &Lighting::id);
+			byOut.erase(std::unique(byOut.begin(), byOut.end(), [](const Lighting& a, const Lighting& b) {
+				return a.id == b.id;
+			}), byOut.end());
+
+			table = std::move(built);
+			outsideTable = std::move(byOut);
+			sourcePlugin = std::string(pluginName);
 			ready.store(true, std::memory_order_release);
 			return "ready";
+		}
+
+		const char* Load()
+		{
+			auto* data = RE::TESDataHandler::GetSingleton();
+			if (!data) return "noDataHandler";
+
+			std::vector<std::string> candidates;
+			auto addCandidate = [&](std::string_view name) {
+				if (name.empty()) return;
+				for (const auto& existing : candidates) {
+					if (Detail::IEquals(existing, name)) return;
+				}
+				candidates.emplace_back(name);
+			};
+
+			// 1. Primary universal path: resolve the winning override(s) of DIAL.esp's DIAL_Marker (0x000E12).
+			//    Walk sourceFiles from highest priority (back) to base (front) so placement-only overrides
+			//    without VMAD cleanly fall through to the active DIAL weather patch (NAT/Cathedral/Obsidian/etc.).
+			if (auto* marker = data->LookupForm<RE::TESObjectREFR>(kDialMarkerLocalFormID, "DIAL.esp")) {
+				if (marker->sourceFiles.array && !marker->sourceFiles.array->empty()) {
+					const auto& arr = *marker->sourceFiles.array;
+					for (auto i = arr.size(); i-- > 0;) {
+						if (const auto* f = arr[i]; f && f->fileName[0] != '\0') {
+							addCandidate(f->fileName);
+						}
+					}
+				} else if (const auto* f = marker->GetFile(-1); f && f->fileName[0] != '\0') {
+					addCandidate(f->fileName);
+				}
+			}
+
+			// 2. Fallback scan: any loaded DIAL_*.esp / DIAL*.esp in reverse load order (handles merged/renamed DIAL).
+			if (candidates.empty()) {
+				std::vector<std::string> scan;
+				for (const auto* f : data->files) {
+					if (!f || f->fileName[0] == '\0') continue;
+					if (f->compileIndex == 0xFF && f->smallFileCompileIndex == 0xFFFF) continue;
+					const std::string_view fn(f->fileName);
+					if (StartsWithCI(fn, "DIAL_") || Detail::IEquals(fn, "DIAL.esp")) {
+						scan.emplace_back(fn);
+					}
+				}
+				for (auto it = scan.rbegin(); it != scan.rend(); ++it) {
+					addCandidate(*it);
+				}
+			}
+
+			if (candidates.empty()) return "inactive";
+
+			const char* lastErr = "unsupported";
+			for (const auto& plugin : candidates) {
+				const auto* st = LoadFromPlugin(data, plugin, kDialMarkerLocalFormID);
+				if (std::string_view(st) == "ready") return "ready";
+				lastErr = st;
+			}
+			return lastErr;
 		}
 
 		using Clock = std::chrono::steady_clock;
@@ -72,9 +151,10 @@ namespace Portal::WeatherPreview
 		if (ready.load(std::memory_order_acquire)) return;
 		const auto cfg = Config::Get();
 		const auto* status = cfg.dialWeatherPreview || cfg.verboseLog ? Load() : "off";
-		if (cfg.verboseLog) {
-			SKSE::log::info("[DoorWeather] init preview={} map={} pairs={}",
-				cfg.dialWeatherPreview, status, ready.load() ? kCount : 0);
+		if (cfg.verboseLog || ready.load(std::memory_order_acquire)) {
+			SKSE::log::info("[DoorWeather] init preview={} map={} plugin={} pairs={}",
+				cfg.dialWeatherPreview, status, sourcePlugin.empty() ? "none" : sourcePlugin,
+				ready.load(std::memory_order_acquire) ? table.size() : 0u);
 		}
 	}
 
@@ -83,6 +163,18 @@ namespace Portal::WeatherPreview
 		if (!host || !ready.load(std::memory_order_acquire)) return nullptr;
 		const auto it = std::ranges::lower_bound(table, host, {}, &Lighting::host);
 		return it != table.end() && it->host == host ? &*it : nullptr;
+	}
+
+	const Lighting* FindOutside(RE::FormID outside) noexcept
+	{
+		if (!outside || !ready.load(std::memory_order_acquire)) return nullptr;
+		const auto it = std::ranges::lower_bound(outsideTable, outside, {}, &Lighting::id);
+		return it != outsideTable.end() && it->id == outside ? &*it : nullptr;
+	}
+
+	bool IsKnownOutside(RE::FormID outside) noexcept
+	{
+		return FindOutside(outside) != nullptr;
 	}
 
 	State Read(const RE::Sky* sky) noexcept

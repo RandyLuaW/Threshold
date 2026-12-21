@@ -119,6 +119,36 @@ namespace Portal::PreviewPhysics
 			[[nodiscard]] bool InsideBroad(float x, float y) const noexcept { return Contains(x, y, 2); }
 		};
 
+		// Multi-door same-destination route validation: an opened live doorway does NOT
+		// need to be the original door that triggered pre-attach (e.g. Bannered Mare
+		// pre-attached via back door 0x0005D6A5, then opened via front door 0x00016072
+		// onto the same Whiterun (6,-2) exterior grid; or multi-entrance interiors).
+		struct MergedDoorRoute
+		{
+			bool          baseRoute{};
+			bool          mappingValid{};
+			std::uint32_t mappingDoor{};
+			std::uint32_t activeDoor{};
+			std::uint32_t requestedDoor{}; // 0 during Step/Take, non-zero during Start(door)
+			bool          doorInHost{};
+			bool          peerMatches{};
+			bool          targetInHeldSpace{};
+
+			[[nodiscard]] constexpr bool Valid() const noexcept
+			{
+				return baseRoute && mappingValid && mappingDoor != 0u &&
+				       mappingDoor == activeDoor &&
+				       (requestedDoor == 0u || mappingDoor == requestedDoor) &&
+				       doorInHost && peerMatches && targetInHeldSpace;
+			}
+		};
+
+		[[nodiscard]] static constexpr bool CanRetargetHeldDoor(
+			bool hasHeldCell, bool holdingCityGate, std::uint32_t currentDoor, std::uint32_t nextDoor) noexcept
+		{
+			return hasHeldCell && !holdingCityGate && nextDoor != 0u && currentDoor != nextDoor;
+		}
+
 		struct StreetBody
 		{
 			bool enabledStat{}, held{}, borrowed{}, fixedStatic{}, detached{};

@@ -5564,6 +5564,7 @@ namespace Portal::RemoteCellLite
 			RoomItemWindow items{};
 			Clock::time_point nextCheck{};
 			unsigned batch{}, warnings{}, retries{};
+			RE::FormID openDoor{};
 
 			static Trial::Worlds ReadWorlds(RE::bhkWorld* room, RE::bhkWorld* host, bool allowOff = false)
 			{
@@ -5580,24 +5581,44 @@ namespace Portal::RemoteCellLite
 				static unsigned sequence{};
 				*this = {};
 				const auto cfg = Config::Get();
-				if (!cfg.enabled || !cfg.enableLiveDoorway || !cfg.previewPhysics ||
-				    REL::Module::get().version() != REL::Version{ 1, 5, 97, 0 } ||
-				    !door || g_heldIsExterior || HoldingCityGate() ||
-				    !g_heldCell || !g_heldCell->IsInteriorCell() || g_heldDoor != door->GetFormID()) {
+				const bool baseRoute = cfg.enabled && cfg.enableLiveDoorway && cfg.previewPhysics &&
+					REL::Module::get().version() == REL::Version{ 1, 5, 97, 0 } &&
+					door && !g_heldIsExterior && !HoldingCityGate() &&
+					g_heldCell && g_heldCell->IsInteriorCell();
+				if (!baseRoute) {
 					return;
 				}
 				const auto* m = DoorGeometry::ActiveMapping();
 				auto* player = RE::PlayerCharacter::GetSingleton();
 				auto* host = player ? player->GetParentCell() : nullptr;
-				if (!m || !m->valid || m->sourceDoorID != g_heldDoor ||
-				    !host || !host->IsAttached() || !host->GetRuntimeData().loadedData || host == g_heldCell) {
+				const bool hostValid = host && host->IsAttached() && host->GetRuntimeData().loadedData &&
+					host != g_heldCell && player->GetParentCell() == host;
+				auto* doorRef = (m && m->valid && m->sourceDoorID) ? RE::TESForm::LookupByID<RE::TESObjectREFR>(m->sourceDoorID) : nullptr;
+				const bool doorInHost = hostValid && doorRef && doorRef->GetParentCell() == host &&
+					!doorRef->IsDisabled() && !doorRef->IsDeleted();
+				auto* tp = doorInHost ? doorRef->extraList.GetByType<RE::ExtraTeleport>() : nullptr;
+				const auto peer = (tp && tp->teleportData) ? tp->teleportData->linkedDoor.get() : RE::NiPointer<RE::TESObjectREFR>{};
+				const bool peerMatches = peer && m && peer->GetFormID() == m->linkedDoorID &&
+					!peer->IsDeleted() && !peer->IsDisabled();
+				const Trial::MergedDoorRoute route{
+					.baseRoute = baseRoute && hostValid,
+					.mappingValid = m && m->valid,
+					.mappingDoor = m ? m->sourceDoorID : 0u,
+					.activeDoor = DoorGeometry::ActiveDoorID(),
+					.requestedDoor = door->GetFormID(),
+					.doorInHost = doorInHost,
+					.peerMatches = peerMatches,
+					.targetInHeldSpace = peerMatches && peer->GetParentCell() == g_heldCell
+				};
+				if (!route.Valid()) {
 					return;
 				}
+				openDoor = route.mappingDoor;
 				batch = ++sequence;
 				const bool armed = trial.Arm(ReadWorlds(g_heldCell->GetbhkWorld(), host->GetbhkWorld()));
 				if (cfg.verboseLog) {
 					logger::info("[RoomPhysics] begin batch={} door={:08X} cell={:08X} armed={} roomEnd={:.9g} hostEnd={:.9g}",
-						batch, g_heldDoor, g_heldCell->GetFormID(), armed, trial.last.roomEnd, trial.last.hostEnd);
+						batch, openDoor, g_heldCell->GetFormID(), armed, trial.last.roomEnd, trial.last.hostEnd);
 				}
 			}
 
@@ -5612,6 +5633,7 @@ namespace Portal::RemoteCellLite
 				}
 				trial = {};
 				batch = 0;
+				openDoor = 0;
 			}
 
 			void CheckItems()
@@ -5640,8 +5662,8 @@ namespace Portal::RemoteCellLite
 				const auto cfg = Config::Get();
 				if (!cfg.enabled || !cfg.enableLiveDoorway || !cfg.previewPhysics) trial.Stop("disabled");
 				else if (!DoorGeometry::IsOpenOrOpening()) trial.Stop("closing");
-				else if (!mapping || !mapping->valid || mapping->sourceDoorID != g_heldDoor ||
-				         DoorGeometry::ActiveDoorID() != g_heldDoor || !DoorGeometry::ActiveApertureIsSane() ||
+				else if (!mapping || !mapping->valid || !openDoor || mapping->sourceDoorID != openDoor ||
+				         DoorGeometry::ActiveDoorID() != openDoor || !DoorGeometry::ActiveApertureIsSane() ||
 				         g_heldIsExterior || !g_heldCell->IsInteriorCell() || !host || host == g_heldCell ||
 				         !player || player->GetParentCell() != host) trial.Stop("route");
 				else if (HasHandedDestination() || SeamlessTravel::HasPendingTrip() || IsPendingDetach(g_heldCell) ||
@@ -5735,20 +5757,44 @@ namespace Portal::RemoteCellLite
 				       !HasHandedDestination() && !SeamlessTravel::HasPendingTrip();
 			}
 
-			static bool MergedRoute(RE::PlayerCharacter* player, RE::TESObjectCELL* host)
+			static bool MergedRoute(RE::PlayerCharacter* player, RE::TESObjectCELL* host, RE::TESObjectREFR* requestedDoor = nullptr)
 			{
-				if (!ExteriorRoute(player, host)) return false;
+				const bool extRoute = ExteriorRoute(player, host);
+				if (!extRoute) return false;
 				const auto* m = DoorGeometry::ActiveMapping();
-				if (!m || !m->valid || m->sourceDoorID != g_heldDoor) return false;
-				auto* door = RE::TESForm::LookupByID<RE::TESObjectREFR>(m->sourceDoorID);
-				if (!door || door->GetParentCell() != host || door->IsDisabled() || door->IsDeleted()) return false;
-				auto* tp = door->extraList.GetByType<RE::ExtraTeleport>();
-				if (!tp || !tp->teleportData) return false;
-				const auto peer = tp->teleportData->linkedDoor.get();
-				if (!peer || peer->GetFormID() != m->linkedDoorID || peer->IsDeleted() || peer->IsDisabled() ||
-				    peer->GetWorldspace() != g_heldWorldSpace) return false;
-				auto* back = peer->extraList.GetByType<RE::ExtraTeleport>();
-				return back && back->teleportData && back->teleportData->linkedDoor.get().get() == door;
+				auto* door = (m && m->valid && m->sourceDoorID) ? RE::TESForm::LookupByID<RE::TESObjectREFR>(m->sourceDoorID) : nullptr;
+				const bool doorInHost = door && door->GetParentCell() == host && !door->IsDisabled() && !door->IsDeleted();
+				auto* tp = doorInHost ? door->extraList.GetByType<RE::ExtraTeleport>() : nullptr;
+				const auto peer = (tp && tp->teleportData) ? tp->teleportData->linkedDoor.get() : RE::NiPointer<RE::TESObjectREFR>{};
+				const bool peerMatches = peer && m && peer->GetFormID() == m->linkedDoorID && !peer->IsDeleted() && !peer->IsDisabled();
+				bool targetInHeldSpace = false;
+				if (peerMatches) {
+					auto* peerCell = peer->GetParentCell();
+					auto* peerWS = peer->GetWorldspace();
+					if (!peerWS && peerCell && !peerCell->IsInteriorCell()) {
+						peerWS = peerCell->GetRuntimeData().worldSpace;
+					}
+					if (peerWS == g_heldWorldSpace) {
+						if (IsHeldCell(peerCell)) {
+							targetInHeldSpace = true;
+						} else {
+							const auto rawPos = tp->teleportData->position;
+							const auto usePos = (std::isfinite(rawPos.x) && std::isfinite(rawPos.y)) ? rawPos : peer->GetPosition();
+							targetInHeldSpace = ComputeGridBounds().InsideGrid(usePos.x, usePos.y);
+						}
+					}
+				}
+				const Trial::MergedDoorRoute route{
+					.baseRoute = extRoute,
+					.mappingValid = m && m->valid,
+					.mappingDoor = m ? m->sourceDoorID : 0u,
+					.activeDoor = DoorGeometry::ActiveDoorID(),
+					.requestedDoor = requestedDoor ? requestedDoor->GetFormID() : 0u,
+					.doorInHost = doorInHost,
+					.peerMatches = peerMatches,
+					.targetInHeldSpace = targetInHeldSpace
+				};
+				return route.Valid();
 			}
 
 			static bool StructuralFloorForm(RE::TESBoundObject* base) noexcept
@@ -6065,14 +6111,22 @@ namespace Portal::RemoteCellLite
 				static unsigned sequence{};
 				auto* player = RE::PlayerCharacter::GetSingleton();
 				auto* host = player ? player->GetParentCell() : nullptr;
-				const bool mergedRoute = MergedRoute(player, host);
+				const bool extRoute = ExteriorRoute(player, host);
+				const bool mergedRoute = extRoute && MergedRoute(player, host, door);
 				if (!door || !g_merged || !mergedRoute) {
-					if (g_heldIsExterior && Config::Get().verboseLog) {
-						logger::info("[ExteriorPhysics] startSkip grid={} cold={} door={:08X} merged={} extRoute={} mergedRoute={}",
+					if (!extRoute) {
+						if (g_heldIsExterior && Config::Get().verboseLog) {
+							logger::info("[ExteriorPhysics] startSkip grid={} cold={} door={:08X} heldDoor={:08X} activeDoor={:08X} merged={} extRoute=false mergedRoute=false",
+								g_previewScenery.serial, g_heldColdExterior, door ? door->GetFormID() : 0u,
+								g_heldDoor, DoorGeometry::ActiveDoorID(), g_merged);
+						}
+						ReleaseExterior();
+					} else {
+						logger::warn("[ExteriorPhysics] startSkip grid={} cold={} door={:08X} heldDoor={:08X} activeDoor={:08X} merged={} extRoute=true mergedRoute=false",
 							g_previewScenery.serial, g_heldColdExterior, door ? door->GetFormID() : 0u,
-							g_merged, ExteriorRoute(player, host), mergedRoute);
+							g_heldDoor, DoorGeometry::ActiveDoorID(), g_merged);
+						End();
 					}
-					ReleaseExterior();
 					return;
 				}
 				auto* world = g_heldCell->GetbhkWorld();
@@ -6493,7 +6547,7 @@ namespace Portal::RemoteCellLite
 						}
 						return;
 					}
-					if (DoorGeometry::ActiveDoorID() != g_heldDoor || !MergedRoute(player, host)) return Stop("route");
+					if (!MergedRoute(player, host)) return Stop("route");
 					if (!g_mergeGroupRoot || !g_mergeParent || g_mergedCell3D != g_mergeGroupRoot.get() ||
 					    g_mergedCell3D->parent != g_mergeParent.get()) return Stop("scene");
 				} else {
@@ -7631,6 +7685,31 @@ namespace Portal::RemoteCellLite
 
 	RE::TESObjectCELL* HeldCell() noexcept { return g_heldCell; }
 	RE::FormID         HeldDoor() noexcept { return g_heldDoor; }
+
+	bool RetargetHeldDoor(RE::TESObjectREFR* a_door)
+	{
+		if (!a_door || a_door->IsDisabled() || a_door->IsDeleted()) {
+			return false;
+		}
+		const RE::FormID doorID = a_door->GetFormID();
+		if (!PreviewPhysics::InnStep::CanRetargetHeldDoor(g_heldCell != nullptr, HoldingCityGate(), g_heldDoor, doorID)) {
+			return false;
+		}
+		const RE::FormID prevDoor = g_heldDoor;
+		g_heldDoor = doorID;
+		if (auto* tp = a_door->extraList.GetByType<RE::ExtraTeleport>(); tp && tp->teleportData) {
+			if (auto linked = tp->teleportData->linkedDoor.get()) {
+				g_heldLinkedDoorID = linked->GetFormID();
+			}
+		}
+		if (Config::Get().verboseLog) {
+			logger::info("[RemoteCell] Retargeted held {} door 0x{:08X} -> 0x{:08X} (cell=0x{:08X}, linked=0x{:08X})",
+				g_heldIsExterior ? "exterior" : "interior", prevDoor, g_heldDoor,
+				g_heldCell ? g_heldCell->GetFormID() : 0u, g_heldLinkedDoorID);
+		}
+		return true;
+	}
+
 	bool               HeldIsExterior() noexcept { return g_heldCell != nullptr && g_heldIsExterior; }
 	RE::TESWorldSpace* HeldWorldSpace() noexcept { return g_heldIsExterior ? g_heldWorldSpace : nullptr; }
 
@@ -7954,6 +8033,9 @@ namespace Portal::RemoteCellLite
 			g_mergedCell3DAtomic.store(g_mergeGroupRoot.get(), std::memory_order_release);
 			g_previewMotionPasses = 0;
 			g_previewMotionFixed = 0;
+			if (!gate && a_sourceDoor) {
+				RetargetHeldDoor(a_sourceDoor);
+			}
 			MotionProbe::OpenPreview(true, a_sourceDoor ? a_sourceDoor->GetFormID() : g_heldDoor, g_heldCell->GetFormID());
 			g_previewScenery.mergeDoor = a_sourceDoor ? a_sourceDoor->GetFormID() : g_heldDoor;
 			g_exteriorPreview.Start(a_sourceDoor);
@@ -8131,6 +8213,9 @@ namespace Portal::RemoteCellLite
 		g_mergedCell3DAtomic.store(cell3D, std::memory_order_release);
 		g_previewMotionPasses = 0;
 		g_previewMotionFixed = 0;
+		if (a_sourceDoor) {
+			RetargetHeldDoor(a_sourceDoor);
+		}
 		MotionProbe::OpenPreview(false, a_sourceDoor ? a_sourceDoor->GetFormID() : g_heldDoor, g_heldCell->GetFormID());
 		BeginInteriorCull(a_hostCell, cell3D, underObjRoot, cellIdxInHost);
 		g_roomPreview.Start(a_sourceDoor);

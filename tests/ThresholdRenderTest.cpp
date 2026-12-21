@@ -269,11 +269,21 @@ static void FeatureTests()
 		std::vector<std::uint8_t> host(size);
 		put(host,0x5C0,2.2f);
 		put(host,0x420,1u);
+		put(host,0x428,1u); // UseStaticIBL = 1 (Open Shaders default — must NOT disable in-world IBL!)
+		put(host,0x140,99.25f); // live WetnessEffects Time indoors
+		put(host,0x150,1u);     // EnableWetnessEffects = 1
+		put(host,0x154,0.75f);  // MaxRainWetness
+		put(host,0x158,0.60f);  // MaxPuddleWetness
+		put(host,0xCE0,1u);     // RainRefraction Enable = 1 (must be zeroed for doorway preview)
 		put(host,0x810,1u);
 		put(host,0x930,1u);
 		put(host,0x874,1u);
 		put(host,0x960,0x12345678u); // first word after height fog
 		auto ext=host;
+		put(ext,0x140,12.5f);   // older outdoor Time (must be replaced by liveTime 99.25)
+		put(ext,0x144,1.0f);    // Raining
+		put(ext,0x148,0.82f);   // Wetness
+		put(ext,0x14C,0.71f);   // PuddleWetness
 		put(ext,0x470,1.25f);
 		put(ext,0x5BC,2.5f);
 		put(ext,0x81C,77.f);
@@ -285,10 +295,14 @@ static void FeatureTests()
 			put(ext,0xE44,3.f);
 			put(ext,0xEA0,2u);
 		}
-		const Inputs allowed{ 5, -5, -10, true, true, true, false };
+		const Inputs allowed{ 5, -5, -10, true, true, true, false, true, 1.0f };
 		auto dst=host;
 		auto result=Build(modern,dst,ext,allowed);
-		Require(result.valid && result.outdoor && result.useIBL && result.useSnow==(size==0xF40),"full and compact");
+		Require(result.valid && result.outdoor && result.useIBL && result.useWetness &&
+			result.disabledRainRefraction && result.useSnow==(size==0xF40),"full and compact");
+		Require(Read(dst,0x428)==0u && Read(dst,0xCE0)==0u,"UseStaticIBL and RainRefraction cleared");
+		Require(Read<float>(dst,0x140)==99.25f && Read<float>(dst,0x144)==1.0f &&
+			Read<float>(dst,0x148)==0.82f && Read<float>(dst,0x14C)==0.71f,"wetness copied with live Time");
 		Require(Read<float>(dst,0x470)==1.25f && Read<float>(dst,0x5BC)==2.5f &&
 			Read<float>(dst,0x81C)==67.f && Read<float>(dst,0x828)==90.f && !Read(dst,0x874) &&
 			!Read(dst,0x930) && Read(dst,0x960)==0x12345678u,"fog heights and adjacent feature");
@@ -300,14 +314,23 @@ static void FeatureTests()
 		dst=host;
 		result=Build(modern,dst,ext,stale);
 		Require(result.outdoor && !result.useIBL && !Read(dst,ibl) && !Read(dst,0x810) &&
-			Read<float>(dst,0x5BC)==2.5f, "stale light and fog excluded");
+			Read<float>(dst,0x5BC)==2.5f && result.useWetness &&
+			Read<float>(dst,0x140)==99.25f && Read<float>(dst,0x148)==0.75f &&
+			Read<float>(dst,0x14C)==0.60f, "stale light excluded while rainy wetness synthesized");
 		dst=host;
 		result=Build(modern,dst,ext,{});
-		Require(result.valid && !result.outdoor && !result.useSnow && !Read(dst,ibl) &&
-			!Read(dst,0x810) && !Read(dst,0x470),"no cross-world borrowing");
+		Require(result.valid && !result.outdoor && !result.useSnow && !result.useWetness && !Read(dst,ibl) &&
+			!Read(dst,0x810) && !Read(dst,0x470) && Read<float>(dst,0x148)==0.0f,"no cross-world borrowing and dry clear");
 		dst=host;
 		result=Build(modern,dst,{},allowed);
-		Require(result.valid && !result.outdoor && !Read(dst,ibl),"cold start");
+		Require(result.valid && !result.outdoor && !Read(dst,ibl) && result.useWetness &&
+			Read<float>(dst,0x144)==1.0f && Read<float>(dst,0x148)==0.75f &&
+			Read<float>(dst,0x14C)==0.60f,"cold start rainy wetness synthesis");
+		auto wetOptOut=host;
+		put(wetOptOut,0x150,0u);
+		dst=wetOptOut;
+		result=Build(modern,dst,{},allowed);
+		Require(result.valid && !result.useWetness && Read<float>(dst,0x148)==0.0f,"wetness respects user toggle");
 		dst=host;
 		auto unavailable=allowed;
 		unavailable.iblTextures=unavailable.snowTextures=false;
@@ -325,7 +348,83 @@ static void FeatureTests()
 	std::vector<std::uint8_t> prior(0xD00);
 	put(prior,0x5B0,2.2f);
 	Require(Validate(Profile::legacy,prior)==&old && !Validate(modern,prior),"legacy isolation");
-	std::cout << "FeatureData PASS: 2.27 full/compact, stale weather, bounds, sky, fog, snow, cold, legacy, rollback\n";
+
+	// Scheme 2 RDEF auto-discovery test on a synthetic CS 1.x / future-version cbuffer layout.
+	const auto customPS = Compile(R"(
+struct WetnessEffectsSettings {
+	row_major float4x4 OcclusionViewProj;
+	float Time;
+	float Raining;
+	float Wetness;
+	float PuddleWetness;
+	uint EnableWetnessEffects;
+	float MaxRainWetness;
+	float MaxPuddleWetness;
+	float pad0;
+};
+struct IBLSettings {
+	uint EnableIBL;
+	uint PreserveFogLuminance;
+	uint UseStaticIBL;
+	float pad0;
+	float EnvIBLScale;
+	float SkyIBLScale;
+	float2 pad1;
+};
+struct LinearLightingSettings {
+	uint enableLinearLighting;
+	uint enableACEScg;
+	float pad0;
+	float pad1;
+	float diffuseGamma;
+	float3 pad2;
+};
+struct RainRefractionSettings {
+	uint Enable;
+	float3 pad0;
+};
+cbuffer FeatureData : register(b6) {
+	float4 customPrefix[8];
+	WetnessEffectsSettings wetnessEffectsSettings;
+	IBLSettings iblSettings;
+	LinearLightingSettings linearLightingSettings;
+	RainRefractionSettings rainRefractionSettings;
+};
+float4 main() : SV_Target {
+	return float4(wetnessEffectsSettings.Wetness, iblSettings.EnvIBLScale,
+		linearLightingSettings.diffuseGamma, rainRefractionSettings.Enable);
+})", "ps_5_0");
+	const auto rdef = Portal::FeatureData::Reflect(D3DReflect, customPS->GetBufferPointer(), customPS->GetBufferSize());
+	Require(rdef.has_value() && rdef->reflected && rdef->bufferSize == 0x130u &&
+		rdef->wetness.Valid() && rdef->wetness.offset == 0x80u &&
+		rdef->hasIBL && rdef->iblOffset == 0xE0u &&
+		rdef->hasLinear && rdef->linear == 0x100u &&
+		rdef->rainRefraction.Valid() && rdef->rainRefraction.offset == 0x120u,
+		"RDEF custom CS layout discovery");
+	std::vector<std::uint8_t> customBuf(rdef->bufferSize);
+	put(customBuf, rdef->linear + rdef->linearGamma, 2.2f);
+	put(customBuf, rdef->wetness.offset + rdef->wetness.time, 42.0f);
+	put(customBuf, rdef->wetness.offset + rdef->wetness.enable, 1u);
+	put(customBuf, rdef->wetness.offset + rdef->wetness.maxRain, 0.9f);
+	put(customBuf, rdef->wetness.offset + rdef->wetness.maxPuddle, 0.8f);
+	put(customBuf, rdef->rainRefraction.offset, 1u);
+	auto customExt = customBuf;
+	put(customExt, rdef->iblOffset + rdef->iblEnable, 1u);
+	put(customExt, rdef->iblOffset + rdef->iblUseStatic, 1u);
+	put(customExt, rdef->wetness.offset + rdef->wetness.time, 5.0f);
+	put(customExt, rdef->wetness.offset + rdef->wetness.raining, 1.0f);
+	put(customExt, rdef->wetness.offset + rdef->wetness.wetness, 0.77f);
+	put(customExt, rdef->wetness.offset + rdef->wetness.puddleWetness, 0.66f);
+	auto customDst = customBuf;
+	const auto customRes = BuildWithLayout(*rdef, &*rdef, true, customDst, customExt,
+		{ 0, 0, 0, true, true, false, false, true, 1.0f });
+	Require(customRes.valid && customRes.useIBL && customRes.useWetness && customRes.disabledRainRefraction &&
+		Read(customDst, rdef->iblOffset + rdef->iblUseStatic) == 0u &&
+		Read(customDst, rdef->rainRefraction.offset) == 0u &&
+		Read<float>(customDst, rdef->wetness.offset + rdef->wetness.time) == 42.0f &&
+		Read<float>(customDst, rdef->wetness.offset + rdef->wetness.wetness) == 0.77f,
+		"RDEF custom BuildWithLayout");
+	std::cout << "FeatureData PASS: RDEF auto-discovery, 2.27 full/compact, WetnessEffects, UseStaticIBL, RainRefraction, fog, snow, legacy\n";
 }
 
 static void Inspect227(const fs::path& root,const fs::path& dll)
@@ -345,6 +444,14 @@ static void Inspect227(const fs::path& root,const fs::path& dll)
 			Require(cb && SUCCEEDED(cb->GetDesc(&desc)),"FeatureData descriptor");
 			const auto* layout=Identify(Profile::os227,desc.Size);
 			Require(layout!=nullptr,"unrecognized cached layout");
+			const auto reflected=Portal::FeatureData::Reflect(D3DReflect,bytes.data(),bytes.size());
+			Require(reflected.has_value() && reflected->bufferSize==desc.Size &&
+				reflected->wetness.Valid() && reflected->wetness.offset==wetness227 &&
+				reflected->wetness.size==wetnessSize227 &&
+				reflected->rainRefraction.Valid() && reflected->rainRefraction.offset==rainRefraction227 &&
+				reflected->hasIBL && reflected->iblOffset==ibl && reflected->iblSize==layout->iblSize &&
+				reflected->hasFog && reflected->fog==layout->fog && reflected->snow==layout->snow,
+				"RDEF parity with 2.27 PSO");
 			auto check=[&](const char* label,unsigned start,unsigned size) {
 				auto* field=cb->GetVariableByName(label);
 				D3D11_SHADER_VARIABLE_DESC d{};

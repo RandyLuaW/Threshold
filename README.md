@@ -23,7 +23,7 @@
 
 No `.esp`, `.esm`, or `.esl` plugin is added, no game records are edited, and nothing is written into your save file. If a destination is not ready yet or a door is ineligible, Threshold yields cleanly to LoadingFlow's normal transition path.
 
-> **Public Release (`1.0.2`):** Builds on `1.0.1` and introduces **unified continuous preview physics** across all interiors and warm/cold exteriors (`bPreviewPhysics=1`, SE `1.5.97` only) — including full-grid detached static floor restoration, dynamic-blocker-penetrating floor checks, symmetric floor teardown on grid release, and first-step cold-load fall-velocity clamping — alongside a streamlined 47-key `Threshold.ini` with all diagnostic flags off by default (`bVerboseLog=0`, `bGpuMotionProbe=0`). Retains all prior fixes (`DIAL_NAT.esp` exterior weather preview matching, Open Shaders `2.27.0.0` exterior feature-buffer support, 96-slot interior NPC doorway re-checks, vertical-door host fallback, AssetDoctor guard, and AE `1.6.1130+` / D3D11 vtable fixes). **AE 1.6.x and AE 1.7.x support remains experimental and has NOT been verified in game** (derived from static binary, PDB, and Address Library analysis). Back up your saves before installing.
+> **Public Release (`1.0.3`):** Builds on `1.0.2` and adds **universal outdoor weather & doorway precipitation** — generic DIAL plugin `VMAD` weather-pair decoding, automatic DXBC `RDEF` discovery for Community Shaders / Open Shaders `FeatureData` (`b6`: wetness, IBL, fog, rain refraction, snow), and doorway-clipped native rain/snow precipitation (SE `1.5.97` only) — plus a **multi-door same-destination physics fix** so opening a different door to an already-preloaded exterior or interior cell (e.g., Bannered Mare back door -> front door) retargets the held door and reuses restored floor collision instead of tearing it down. Ships with the streamlined 47-key `Threshold.ini` (`bVerboseLog=0`, `bGpuMotionProbe=0`). **AE 1.6.x and AE 1.7.x support remains experimental and has NOT been verified in game** (derived from static binary, PDB, and Address Library analysis). Back up your saves before installing.
 
 ---
 
@@ -44,7 +44,7 @@ No `.esp`, `.esm`, or `.esl` plugin is added, no game records are edited, and no
 Read these boundaries before installing:
 
 - **It is not a zero-cost open-world conversion.** Skyrim still separates interiors, Tamriel, and the five walled cities into discrete cells and worldspaces. Preloading moves work earlier in time, and keeping another cell loaded and rendered alongside your current cell objectively adds frame-time overhead (a slight performance drop while preloading or holding a live doorway open). If you sprint up to a cold door and activate it immediately before preloading finishes, Threshold yields to LoadingFlow's normal transition.
-- **It does not support Skyrim VR.** Release `1.0.2` ships two runtime builds inside one FOMOD archive: **SE 1.5.97 + AE 1.6.x** (`Address Library` format 1 & 2) and **AE 1.7.x** (`Address Library` format 5, experimental). **AE 1.6.x and AE 1.7.x have NOT been verified in game.**
+- **It does not support Skyrim VR.** Release `1.0.3` ships two runtime builds inside one FOMOD archive: **SE 1.5.97 + AE 1.6.x** (`Address Library` format 1 & 2) and **AE 1.7.x** (`Address Library` format 5, experimental). **AE 1.6.x and AE 1.7.x have NOT been verified in game.**
 - **It does not bundle LoadingFlow or SKSE Menu Framework 3.** Both are separate mods. Threshold stays safely dormant if `LoadingFlow.dll` (`1.4.0+`, Companion API v1) is missing.
 - **It does not handle every teleport in the game.** Scripted `MoveTo` activators, trigger volumes, locked doors, and non-reciprocal or excluded transitions are left untouched for the engine / LoadingFlow.
 
@@ -67,12 +67,12 @@ No `.esp` / `.esm` / `.esl` file is used, so load order is unaffected.
 ## Quick Start
 
 1. Install **LoadingFlow 1.4.0+** (matching your game runtime) and verify it loads normally.
-2. Remove any older `Threshold` installation before upgrading, then install the **Threshold 1.0.2** FOMOD archive with Mod Organizer 2 or Vortex:
+2. Remove any older `Threshold` installation before upgrading, then install the **Threshold 1.0.3** FOMOD archive with Mod Organizer 2 or Vortex:
    - Choose **Skyrim SE 1.5.97 and AE 1.6.x** unless you are on **AE 1.7.x**.
    - English is built in; optionally tick **Simplified Chinese** to include `SKSE/Plugins/Threshold_Lang.ini`.
 3. Launch the game through SKSE64.
 4. Open `Documents/My Games/Skyrim Special Edition/SKSE/Threshold.log` and confirm you see:
-   - `Threshold v1.0.2 initializing` on the first line, and
+   - `Threshold v1.0.3 initializing` on the first line, and
    - `[Bridge] Bound LoadingFlow.dll Companion API v1` and `[Init] Threshold M2 active` after data load.
 5. *(Optional)* Open **Threshold → Settings** in SKSE Menu Framework 3 to inspect connection status or adjust distances, routes, and door opening speed. Changes apply when you move away from active doors; advanced INI flags (including `bEnabled`) require a game restart.
 
@@ -93,7 +93,7 @@ No `.esp` / `.esm` / `.esl` file is used, so load order is unaffected.
 ## Known Limitations
 
 - **AE 1.6.x & AE 1.7.x are unverified in game:** All AE IDs, call sites, vtable slots, and struct layouts were audited statically against PDBs, Address Library databases, and reference images, and guarded by runtime call-site/prologue checks, but have **not** been tested inside a live AE game session. If a hook fails verification on a specific AE build, Threshold logs `[Hooks]` / `[Travel]` / `[RemoteCell]` diagnostics and degrades or disables cleanly rather than blindly patching.
-- **Weather & shader profile matching:** `bDialWeatherPreview=1` activates only when the verified `DIAL_NAT.esp` plugin is loaded (otherwise it stays inactive with standard exterior lighting). `bOpenShaders227=1` activates only when `CommunityShaders.dll` reports version `2.27.0.0` (earlier versions use the legacy layout check; vanilla/ENB bypasses this module). Set either key to `0` and restart to isolate.
+- **Weather, shader & precipitation scope:** `bDialWeatherPreview=1` generically decodes supported `DIAL` plugin `VMAD` weather-pair mappings at startup (otherwise it stays inactive with standard exterior lighting). `bOpenShaders227=1` now automatically discovers Community Shaders / Open Shaders `FeatureData` (`b6`) cbuffer offsets from live Pixel Shader DXBC `RDEF` metadata (covering wetness, IBL, fog, rain refraction, and snow; cached per size with zero per-frame reflection cost; vanilla/ENB bypasses it). Doorway-clipped native rain/snow precipitation is currently **SE `1.5.97` only** (safely skipped on AE). Set either switch to `0` and restart to isolate.
 - **Unready city-gate fallback recovery:** When you activate one of the five walled-city main gates before its background preview finishes and the host handles the transition, Threshold includes a built-in fallback recovery path for detached gate/borrowed scenery models. If you ever need to bypass walled-city gates, set `bAllowCityGates=0` in `Threshold.ini` (or toggle it in the in-game menu).
 - **Unified preview physics scope (`bPreviewPhysics=1`):** Continuous preview Havok stepping across interiors and warm/cold exteriors is currently **SE `1.5.97` only** (AE `1.6.x` and `1.7.x` safely skip preview stepping until verified in game). Verified in game on SE `1.5.97` across cold-load and warm re-entry exterior cycles in Solitude (Castle Dour) and on the earlier Whiterun Bannered Mare baseline. On rare steep/low-elevation terrain slopes during pre-warm, a safety drop guard may pause stepping until the door opens and re-arms automatically. Set `bPreviewPhysics=0` in `Threshold.ini` and restart to isolate if needed.
 - **First daytime weather snapshot:** On the very first exterior doorway preview after loading a daytime save, directional sun data may briefly wait ~2 seconds before matching the exterior weather blend.
