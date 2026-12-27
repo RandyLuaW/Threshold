@@ -168,6 +168,12 @@ namespace Portal::RemoteCellLite
 		std::atomic<const RE::NiAVObject*>                g_mergedDistantRefLODAtomic{ nullptr };
 		std::atomic<std::uint64_t>                        g_process1BypassHits{ 0 };
 		std::atomic<std::uint64_t>                        g_lodShadowSkipHits{ 0 };
+		std::atomic<std::uint64_t>                        g_doorwayWholeCullHits{ 0 };
+		std::atomic<std::uint64_t>                        g_doorwayNodeCullHits{ 0 };
+		std::atomic<std::uint64_t>                        g_nonMainMergedHits{ 0 };
+		std::atomic<std::uint64_t>                        g_shadowDoorCullHits{ 0 };
+		std::atomic<std::uint64_t>                        g_shadowNodeCullHits{ 0 };
+		std::atomic<std::uint64_t>                        g_parabolicMergedHits{ 0 };
 		std::atomic<std::uint64_t>                        g_roomCullHits{ 0 };
 		std::atomic<std::uint64_t>                        g_portalSharedHits{ 0 };
 		RE::NiPointer<RE::NiNode>                         g_mergeParent;
@@ -1979,9 +1985,12 @@ namespace Portal::RemoteCellLite
 		{
 			static void Thunk(RE::BSMultiBoundRoom* a_this, RE::NiCullingProcess& a_process)
 			{
-				if (g_mergedCell3DAtomic.load(std::memory_order_acquire) && Config::Get().roomCullBypass &&
+				if (g_mergedCell3DAtomic.load(std::memory_order_acquire) &&
+				    Config::g_fast.roomCullBypass.load(std::memory_order_relaxed) &&
 				    a_this && g_mergedRooms.contains(a_this)) {
-					g_roomCullHits.fetch_add(1, std::memory_order_relaxed);
+					if (Config::g_fast.verboseLog.load(std::memory_order_relaxed)) {
+						g_roomCullHits.fetch_add(1, std::memory_order_relaxed);
+					}
 					CallWithIgnoreMultiBounds(a_process, [&]() { func(a_this, a_process); });
 					return;
 				}
@@ -1995,8 +2004,11 @@ namespace Portal::RemoteCellLite
 			static void Thunk(RE::NiAVObject* a_this, RE::NiCullingProcess& a_process)
 			{
 				auto* mergedRoot = g_mergedCell3DAtomic.load(std::memory_order_acquire);
-				if (mergedRoot && Config::Get().roomCullBypass && a_this && IsDescendantOf(a_this, mergedRoot)) {
-					g_portalSharedHits.fetch_add(1, std::memory_order_relaxed);
+				if (mergedRoot && Config::g_fast.roomCullBypass.load(std::memory_order_relaxed) &&
+				    a_this && IsDescendantOf(a_this, mergedRoot)) {
+					if (Config::g_fast.verboseLog.load(std::memory_order_relaxed)) {
+						g_portalSharedHits.fetch_add(1, std::memory_order_relaxed);
+					}
 					CallWithIgnoreMultiBounds(a_process, [&]() { func(a_this, a_process); });
 					return;
 				}
@@ -2121,46 +2133,351 @@ namespace Portal::RemoteCellLite
 				}
 			}
 
+			static const NativeRenderLite::CullFrame& CachedCullFrame(
+				const RE::NiAVObject* mergedRoot,
+				const RE::BSCullingProcess* process) noexcept
+			{
+				struct Cache
+				{
+					const RE::NiAVObject*       root{};
+					const RE::BSCullingProcess* proc{};
+					const RE::NiCamera*         cam{};
+					std::uint64_t               doorGen{};
+					float                       ex{}, ey{}, ez{};
+					float                       fx{}, fy{}, fz{};
+					NativeRenderLite::CullFrame frame{};
+				};
+				thread_local Cache s_cache{};
+				const auto*        cam = process ? process->camera : nullptr;
+				const auto         gen = NativeRenderLite::DoorGeneration();
+				const float        ex = cam ? cam->world.translate.x : 0.0f;
+				const float        ey = cam ? cam->world.translate.y : 0.0f;
+				const float        ez = cam ? cam->world.translate.z : 0.0f;
+				const float        fx = cam ? cam->world.rotate.entry[0][0] : 0.0f;
+				const float        fy = cam ? cam->world.rotate.entry[1][0] : 0.0f;
+				const float        fz = cam ? cam->world.rotate.entry[2][0] : 0.0f;
+				if (s_cache.root == mergedRoot && s_cache.proc == process && s_cache.cam == cam &&
+				    s_cache.doorGen == gen &&
+				    s_cache.ex == ex && s_cache.ey == ey && s_cache.ez == ez &&
+				    s_cache.fx == fx && s_cache.fy == fy && s_cache.fz == fz) {
+					return s_cache.frame;
+				}
+				s_cache.root = mergedRoot;
+				s_cache.proc = process;
+				s_cache.cam = cam;
+				s_cache.doorGen = gen;
+				s_cache.ex = ex;
+				s_cache.ey = ey;
+				s_cache.ez = ez;
+				s_cache.fx = fx;
+				s_cache.fy = fy;
+				s_cache.fz = fz;
+				s_cache.frame = NativeRenderLite::BeginCullFrame(mergedRoot, process);
+				return s_cache.frame;
+			}
+
+			static const NativeRenderLite::CullFrame& CachedLastMainCull(const RE::NiAVObject* mergedRoot) noexcept
+			{
+				struct LastCache
+				{
+					const RE::NiAVObject*       root{};
+					std::uint32_t               seq{ 1u };
+					NativeRenderLite::CullFrame frame{};
+				};
+				thread_local LastCache s_last{};
+				const std::uint32_t    seq = NativeRenderLite::MainCullSeq();
+				if (s_last.root == mergedRoot && s_last.seq == seq && (seq & 1u) == 0u) [[likely]] {
+					return s_last.frame;
+				}
+				s_last.frame = NativeRenderLite::LastMainCull(mergedRoot);
+				s_last.root = mergedRoot;
+				const std::uint32_t seqAfter = NativeRenderLite::MainCullSeq();
+				s_last.seq = (seqAfter == seq && (seqAfter & 1u) == 0u) ? seqAfter : 1u;
+				return s_last.frame;
+			}
+
+			[[nodiscard]] static bool IsRigidEarlyCullForm(const RE::TESBoundObject* base) noexcept
+			{
+				if (!base) {
+					return false;
+				}
+				switch (base->GetFormType()) {
+				case RE::FormType::Static:
+				case RE::FormType::StaticCollection:
+				case RE::FormType::Furniture:
+				case RE::FormType::Container:
+				case RE::FormType::Misc:
+				case RE::FormType::Book:
+				case RE::FormType::Ingredient:
+				case RE::FormType::AlchemyItem:
+				case RE::FormType::Weapon:
+				case RE::FormType::Armor:
+				case RE::FormType::Ammo:
+				case RE::FormType::Flora:
+				case RE::FormType::Tree:
+				case RE::FormType::Grass:
+					return true;
+				default:
+					return false;
+				}
+			}
+
+			// R79 Pass 1: Pure pointer parent-chain check (zero virtual calls, zero RTTI, zero container lookups).
+			// Rejects all ~35k non-merged host scene nodes per frame before touching any virtual table.
+			[[nodiscard]] static bool FindUnderMerged(
+				const RE::NiAVObject*  a_object,
+				const RE::NiAVObject*  a_mergedRoot,
+				const RE::NiAVObject*& a_directChild) noexcept
+			{
+				a_directChild = nullptr;
+				if (a_object == a_mergedRoot) {
+					return true;
+				}
+				const RE::NiAVObject* prev = a_object;
+				const RE::NiAVObject* cur = a_object->parent;
+				for (int depth = 0; cur && depth < 256; ++depth) {
+					if (cur == a_mergedRoot) {
+						a_directChild = prev;
+						return true;
+					}
+					prev = cur;
+					cur = cur->parent;
+				}
+				return false;
+			}
+
+			// R79 Pass 2: Invoked ONLY for merged nodes that already failed the 3-ns SphereOutsideDoorway test.
+			// Preserves every R77 protection rule (actors, door leaves, particles, lines, billboards,
+			// MultiBoundNodes, fixed bounds, distant LOD, slot[0] actor branches, controllers, skinned meshes).
+			[[nodiscard]] static bool IsSafeToEarlyCullMergedNode(
+				RE::NiAVObject*       a_object,
+				const RE::NiAVObject* a_mergedRoot,
+				const RE::NiAVObject* a_directChild,
+				const RE::NiAVObject* a_distantRoot) noexcept
+			{
+				if (auto* geo = a_object->AsGeometry()) {
+					const auto type = geo->type.get();
+					const bool rigidTri =
+						type != RE::BSGeometry::Type::kLines &&
+						type != RE::BSGeometry::Type::kDynamicLines &&
+						type != RE::BSGeometry::Type::kParticles &&
+						type != RE::BSGeometry::Type::kStripParticles &&
+						type != RE::BSGeometry::Type::kParticleShaderDynamicTriShape &&
+						type != RE::BSGeometry::Type::kInstanceGroup &&
+						geo->GetGeometryRuntimeData().skinInstance == nullptr;
+					if (!rigidTri) {
+						return false;
+					}
+				} else if (a_object->AsFadeNode() != nullptr) {
+					auto* u = a_object->GetUserData();
+					if (!u || u->As<RE::Actor>() != nullptr || !IsRigidEarlyCullForm(u->GetBaseObject())) {
+						return false;
+					}
+				} else {
+					return false;
+				}
+
+				// Protect interior slot[0] (actor branch) directly under merged cell3D.
+				if (!g_heldIsExterior && a_directChild) {
+					if (auto* mNode = const_cast<RE::NiAVObject*>(a_mergedRoot)->AsNode()) {
+						const auto& ch = mNode->GetChildren();
+						if (!ch.empty() && ch[0].get() == a_directChild) {
+							return false;
+						}
+					}
+				}
+
+				static const RE::NiRTTI* const kBillboardRtti =
+					REL::Relocation<const RE::NiRTTI*>{ RE::NiRTTI_NiBillboardNode }.get();
+				const auto* landLod = g_heldIsExterior ? g_mergedLandLODAtomic.load(std::memory_order_relaxed) : nullptr;
+				const auto* refLod = g_heldIsExterior ? g_mergedDistantRefLODAtomic.load(std::memory_order_relaxed) : nullptr;
+
+				RE::NiAVObject* cur = a_object;
+				for (int depth = 0; cur && cur != a_mergedRoot && depth < 256; ++depth) {
+					if (cur == a_distantRoot ||
+					    cur->GetFlags().any(RE::NiAVObject::Flag::kFixedBound) ||
+					    cur->AsMultiBoundNode() != nullptr ||
+					    cur->AsParticlesGeom() != nullptr ||
+					    cur->AsLinesGeom() != nullptr ||
+					    GateDistance::Contains(cur) ||
+					    DoorGeometry::IsExemptDoorLeaf(cur)) {
+						return false;
+					}
+					if (kBillboardRtti) {
+						const auto* rtti = cur->GetRTTI();
+						if (rtti && rtti->IsKindOf(kBillboardRtti)) {
+							return false;
+						}
+					}
+					if (auto* u = cur->GetUserData(); u && u->As<RE::Actor>() != nullptr) {
+						return false;
+					}
+					if (g_heldIsExterior && cur->parent && cur->parent->parent == a_mergedRoot &&
+					    cur->parent != landLod && cur->parent != refLod) {
+						// Protect exterior cell slot[0] (actor branch).
+						if (auto* cellNode = cur->parent->AsNode()) {
+							const auto& ch = cellNode->GetChildren();
+							if (!ch.empty() && ch[0].get() == cur) {
+								return false;
+							}
+						}
+					}
+					cur = cur->parent;
+				}
+				return true;
+			}
+
 			static void Thunk(RE::BSCullingProcess* a_this, RE::NiAVObject* a_object, std::uint32_t a_arg2)
 			{
-				if (GateDistance::Contains(a_object) &&
-				    (!a_this || !a_this->camera || a_this->camera != RE::Main::WorldRootCamera())) {
-					g_lodShadowSkipHits.fetch_add(1, std::memory_order_relaxed);
+				auto* mergedRoot = g_mergedCell3DAtomic.load(std::memory_order_acquire);
+				if (!mergedRoot) [[likely]] {
+					if (GateDistance::Contains(a_object) &&
+					    (!a_this || !a_this->camera || a_this->camera != RE::Main::WorldRootCamera())) [[unlikely]] {
+						if (Config::g_fast.verboseLog.load(std::memory_order_relaxed)) {
+							g_lodShadowSkipHits.fetch_add(1, std::memory_order_relaxed);
+						}
+						return;
+					}
+					if (const auto tick = InteriorActors::previewCull.Current()) [[unlikely]] {
+						CheckInterior(a_this, a_object, a_arg2, tick);
+					}
+					if (GatePreview::trace.Active() && a_object && a_this) [[unlikely]] {
+						if (const auto t = GatePreview::trace.Find(reinterpret_cast<std::uintptr_t>(a_object))) {
+							const bool main = a_this->camera && a_this->camera == RE::Main::WorldRootCamera();
+							const auto hits = main ? GatePreview::Visited | GatePreview::Camera : GatePreview::Visited;
+							GatePreview::trace.Mark(t, hits);
+							InteriorActors::frames.Mark(t, hits);
+						}
+					}
+					func(a_this, a_object, a_arg2);
 					return;
 				}
-				if (const auto tick = InteriorActors::previewCull.Current())
+
+				if (!a_object) [[unlikely]] {
+					func(a_this, a_object, a_arg2);
+					return;
+				}
+
+				if (GateDistance::Contains(a_object) &&
+				    (!a_this || !a_this->camera || a_this->camera != RE::Main::WorldRootCamera())) [[unlikely]] {
+					if (Config::g_fast.verboseLog.load(std::memory_order_relaxed)) {
+						g_lodShadowSkipHits.fetch_add(1, std::memory_order_relaxed);
+					}
+					return;
+				}
+
+				const RE::NiAVObject* directChild = nullptr;
+				if (!FindUnderMerged(a_object, mergedRoot, directChild)) [[likely]] {
+					if (GatePreview::trace.Active() && a_this) [[unlikely]] {
+						if (const auto t = GatePreview::trace.Find(reinterpret_cast<std::uintptr_t>(a_object))) {
+							const bool main = a_this->camera && a_this->camera == RE::Main::WorldRootCamera();
+							const auto hits = main ? GatePreview::Visited | GatePreview::Camera : GatePreview::Visited;
+							GatePreview::trace.Mark(t, hits);
+							InteriorActors::frames.Mark(t, hits);
+						}
+					}
+					func(a_this, a_object, a_arg2);
+					return;
+				}
+
+				const bool isMainCam = a_this && a_this->camera && a_this->camera == RE::Main::WorldRootCamera();
+				const bool verbose = Config::g_fast.verboseLog.load(std::memory_order_relaxed);
+
+				if (!isMainCam) {
+					// M4e: Never queue merged LandLOD / DistantRefLOD into non-main-camera culling passes.
+					if (a_this && a_this->camera) {
+						const auto* landLod = g_mergedLandLODAtomic.load(std::memory_order_acquire);
+						const auto* refLod = g_mergedDistantRefLODAtomic.load(std::memory_order_acquire);
+						if ((landLod && a_object == landLod) || (refLod && a_object == refLod)) {
+							if (verbose) {
+								g_lodShadowSkipHits.fetch_add(1, std::memory_order_relaxed);
+							}
+							return;
+						}
+					}
+					if (verbose) {
+						g_nonMainMergedHits.fetch_add(1, std::memory_order_relaxed);
+					}
+					const auto& last = CachedLastMainCull(mergedRoot);
+					if (last.active && !last.doorVisible) {
+						if (verbose) {
+							g_shadowDoorCullHits.fetch_add(1, std::memory_order_relaxed);
+						}
+						return;
+					}
+					if (!g_heldIsExterior && last.active && last.doorVisible && last.subFrustumValid &&
+					    a_object != mergedRoot && a_object->parent != mergedRoot &&
+					    a_object->GetControllers() == nullptr) {
+						const auto& b = a_object->worldBound;
+						if (DoorwayCull::SphereOutsideDoorway(
+						        last.planes, { b.center.x, b.center.y, b.center.z }, b.radius, 64.0, 0.08) &&
+						    IsSafeToEarlyCullMergedNode(a_object, mergedRoot, directChild, last.distantRoot)) {
+							if (verbose) {
+								g_shadowNodeCullHits.fetch_add(1, std::memory_order_relaxed);
+							}
+							return;
+						}
+					}
+					if (GatePreview::trace.Active() && a_this) [[unlikely]] {
+						if (const auto t = GatePreview::trace.Find(reinterpret_cast<std::uintptr_t>(a_object))) {
+							GatePreview::trace.Mark(t, GatePreview::Visited);
+							InteriorActors::frames.Mark(t, GatePreview::Visited);
+						}
+					}
+					func(a_this, a_object, a_arg2);
+					return;
+				}
+
+				// Main camera path for merged nodes.
+				const auto& cf = CachedCullFrame(mergedRoot, a_this);
+
+				// R77 Layer 1 (main camera): When the expanded doorway quad lies strictly outside the
+				// main camera's verified frustum, skip the entire merged subtree before any virtual checks.
+				if (cf.active && !cf.doorVisible) {
+					if (verbose) {
+						g_doorwayWholeCullHits.fetch_add(1, std::memory_order_relaxed);
+					}
+					NativeRenderLite::RecordEarlyCull(true);
+					return;
+				}
+
+				if (const auto tick = InteriorActors::previewCull.Current()) [[unlikely]] {
 					CheckInterior(a_this, a_object, a_arg2, tick);
-				if (GatePreview::trace.Active() && a_object && a_this) {
+				}
+				if (GatePreview::trace.Active()) [[unlikely]] {
 					if (const auto t = GatePreview::trace.Find(reinterpret_cast<std::uintptr_t>(a_object))) {
-						const bool main = a_this->camera && a_this->camera == RE::Main::WorldRootCamera();
-						const auto hits = main ? GatePreview::Visited | GatePreview::Camera : GatePreview::Visited;
+						const auto hits = GatePreview::Visited | GatePreview::Camera;
 						GatePreview::trace.Mark(t, hits);
 						InteriorActors::frames.Mark(t, hits);
 					}
 				}
-				// M4e: Never queue merged LandLOD / DistantRefLOD into non-main-camera culling passes
-				// (such as interior BSShadowParaboloidLight point-light shadowmaps), preventing the
-				// never-seen-in-vanilla LOD_LANDSCAPE + RENDER_SHADOWMAP_PB (Utility::14102) shader combo.
-				if (a_this && a_object) {
-					const auto* landLod = g_mergedLandLODAtomic.load(std::memory_order_acquire);
-					const auto* refLod = g_mergedDistantRefLODAtomic.load(std::memory_order_acquire);
-					if ((landLod && a_object == landLod) || (refLod && a_object == refLod)) {
-						auto* mainCam = RE::Main::WorldRootCamera();
-						if (mainCam && a_this->camera && a_this->camera != mainCam) {
-							g_lodShadowSkipHits.fetch_add(1, std::memory_order_relaxed);
-							return;
+
+				// R77 Layer 2: Conservative 5-plane doorway sub-frustum CPU culling (sphere test first,
+				// RTTI/protection check only on outside candidates).
+				if (cf.active && cf.doorVisible && cf.subFrustumValid &&
+				    a_object != mergedRoot && a_object->parent != mergedRoot &&
+				    a_object->GetControllers() == nullptr) {
+					const auto& b = a_object->worldBound;
+					if (DoorwayCull::SphereOutsideDoorway(
+					        cf.planes, { b.center.x, b.center.y, b.center.z }, b.radius) &&
+					    IsSafeToEarlyCullMergedNode(a_object, mergedRoot, directChild, cf.distantRoot)) {
+						if (verbose) {
+							g_doorwayNodeCullHits.fetch_add(1, std::memory_order_relaxed);
 						}
+						NativeRenderLite::RecordEarlyCull(false);
+						return;
 					}
 				}
-				auto* mergedRoot = g_mergedCell3DAtomic.load(std::memory_order_acquire);
-				if (mergedRoot && Config::Get().roomCullBypass && a_this && a_object) {
+
+				if (Config::g_fast.roomCullBypass.load(std::memory_order_relaxed) && a_this) {
 					const auto     prev = a_this->cullMode;
 					constexpr auto kAllPass = static_cast<std::int32_t>(RE::BSCullingProcess::BSCPCullingType::kAllPass);
 					constexpr auto kAllFail = static_cast<std::int32_t>(RE::BSCullingProcess::BSCPCullingType::kAllFail);
 					constexpr auto kIgnoreMB = static_cast<std::int32_t>(RE::BSCullingProcess::BSCPCullingType::kIgnoreMultiBounds);
-					if (prev != kAllPass && prev != kAllFail && prev != kIgnoreMB &&
-					    (a_object == mergedRoot || IsDescendantOf(a_object, mergedRoot))) {
-						g_process1BypassHits.fetch_add(1, std::memory_order_relaxed);
+					if (prev != kAllPass && prev != kAllFail && prev != kIgnoreMB) {
+						if (verbose) {
+							g_process1BypassHits.fetch_add(1, std::memory_order_relaxed);
+						}
 						a_this->cullMode = kIgnoreMB;
 						func(a_this, a_object, a_arg2);
 						a_this->cullMode = prev;
@@ -2176,19 +2493,46 @@ namespace Portal::RemoteCellLite
 		{
 			static void Thunk(RE::BSCullingProcess* a_this, RE::NiAVObject* a_object, std::uint32_t a_arg2)
 			{
-				if (GateDistance::Contains(a_object)) {
-					g_lodShadowSkipHits.fetch_add(1, std::memory_order_relaxed);
+				auto* mergedRoot = g_mergedCell3DAtomic.load(std::memory_order_acquire);
+				if (!mergedRoot) [[likely]] {
+					if (GateDistance::Contains(a_object)) [[unlikely]] {
+						if (Config::g_fast.verboseLog.load(std::memory_order_relaxed)) {
+							g_lodShadowSkipHits.fetch_add(1, std::memory_order_relaxed);
+						}
+						return;
+					}
+					func(a_this, a_object, a_arg2);
+					return;
+				}
+				if (GateDistance::Contains(a_object)) [[unlikely]] {
+					if (Config::g_fast.verboseLog.load(std::memory_order_relaxed)) {
+						g_lodShadowSkipHits.fetch_add(1, std::memory_order_relaxed);
+					}
 					return;
 				}
 				// M4e: BSParabolicCullingProcess is exclusively used by BSShadowParaboloidLight (point-light
-				// shadowmaps). Never queue merged exterior LandLOD / DistantRefLOD into paraboloid shadow passes
-				// (eliminates Open Shaders Utility::14102 LOD_LANDSCAPE + RENDER_SHADOWMAP_PB compile failure).
+				// shadowmaps). Never queue merged exterior LandLOD / DistantRefLOD into paraboloid shadow passes.
 				if (a_object) {
 					const auto* landLod = g_mergedLandLODAtomic.load(std::memory_order_acquire);
 					const auto* refLod = g_mergedDistantRefLODAtomic.load(std::memory_order_acquire);
 					if ((landLod && a_object == landLod) || (refLod && a_object == refLod)) {
-						g_lodShadowSkipHits.fetch_add(1, std::memory_order_relaxed);
+						if (Config::g_fast.verboseLog.load(std::memory_order_relaxed)) {
+							g_lodShadowSkipHits.fetch_add(1, std::memory_order_relaxed);
+						}
 						return;
+					}
+					if (a_object == mergedRoot || IsDescendantOf(a_object, mergedRoot)) {
+						const bool verbose = Config::g_fast.verboseLog.load(std::memory_order_relaxed);
+						if (verbose) {
+							g_parabolicMergedHits.fetch_add(1, std::memory_order_relaxed);
+						}
+						const auto& last = Process1Hook<0>::CachedLastMainCull(mergedRoot);
+						if (last.active && !last.doorVisible) {
+							if (verbose) {
+								g_shadowDoorCullHits.fetch_add(1, std::memory_order_relaxed);
+							}
+							return;
+						}
 					}
 				}
 				func(a_this, a_object, a_arg2);
@@ -7719,6 +8063,36 @@ namespace Portal::RemoteCellLite
 		       g_heldGridX == a_gx && g_heldGridY == a_gy;
 	}
 
+	RE::TESObjectCELL* FindHeldExteriorCell(const RE::TESWorldSpace* a_ws, std::int16_t a_gx, std::int16_t a_gy) noexcept
+	{
+		if (!g_heldIsExterior || !a_ws || g_heldWorldSpace != a_ws) {
+			return nullptr;
+		}
+		for (auto* c : g_heldCells) {
+			if (!c || !c->IsAttached() || c->IsInteriorCell() || c->GetRuntimeData().worldSpace != a_ws) {
+				continue;
+			}
+			if (const auto* xy = c->GetCoordinates(); xy && xy->cellX == a_gx && xy->cellY == a_gy) {
+				return c;
+			}
+		}
+		return nullptr;
+	}
+
+	bool IsPreviewPhysicsActive(const RE::TESObjectCELL* a_cell) noexcept
+	{
+		if (!a_cell || !g_heldCell || !g_ready || HoldingCityGate() || !Config::Get().previewPhysics) {
+			return false;
+		}
+		if (g_heldIsExterior) {
+			return IsHeldCell(a_cell) &&
+			       (g_exteriorPreview.warmActive || g_exteriorPreview.batch != 0) &&
+			       !g_exteriorPreview.trial.stop && g_exteriorPreview.trial.calls > 0;
+		}
+		return a_cell == g_heldCell && a_cell->IsInteriorCell() &&
+		       g_roomPreview.batch != 0 && !g_roomPreview.trial.stop;
+	}
+
 	bool IsReady() noexcept { return g_heldCell != nullptr && g_ready; }
 
 	bool Holds(const RE::TESObjectCELL* a_cell) noexcept
@@ -8026,6 +8400,12 @@ namespace Portal::RemoteCellLite
 
 			g_process1BypassHits.store(0, std::memory_order_relaxed);
 			g_lodShadowSkipHits.store(0, std::memory_order_relaxed);
+			g_doorwayWholeCullHits.store(0, std::memory_order_relaxed);
+			g_doorwayNodeCullHits.store(0, std::memory_order_relaxed);
+			g_nonMainMergedHits.store(0, std::memory_order_relaxed);
+			g_shadowDoorCullHits.store(0, std::memory_order_relaxed);
+			g_shadowNodeCullHits.store(0, std::memory_order_relaxed);
+			g_parabolicMergedHits.store(0, std::memory_order_relaxed);
 			g_roomCullHits.store(0, std::memory_order_relaxed);
 			g_portalSharedHits.store(0, std::memory_order_relaxed);
 			g_mergedCell3D = g_mergeGroupRoot.get();
@@ -8206,6 +8586,12 @@ namespace Portal::RemoteCellLite
 			LightScene::Dispose(lights);
 		}
 		g_process1BypassHits.store(0, std::memory_order_relaxed);
+		g_doorwayWholeCullHits.store(0, std::memory_order_relaxed);
+		g_doorwayNodeCullHits.store(0, std::memory_order_relaxed);
+		g_nonMainMergedHits.store(0, std::memory_order_relaxed);
+		g_shadowDoorCullHits.store(0, std::memory_order_relaxed);
+		g_shadowNodeCullHits.store(0, std::memory_order_relaxed);
+		g_parabolicMergedHits.store(0, std::memory_order_relaxed);
 		g_roomCullHits.store(0, std::memory_order_relaxed);
 		g_portalSharedHits.store(0, std::memory_order_relaxed);
 		g_mergedCell3D = cell3D;
@@ -8368,6 +8754,12 @@ namespace Portal::RemoteCellLite
 		g_mergedCell3D = nullptr;
 		const auto p1Hits = g_process1BypassHits.load(std::memory_order_relaxed);
 		const auto lodSkipHits = g_lodShadowSkipHits.load(std::memory_order_relaxed);
+		const auto doorCullHits = g_doorwayWholeCullHits.load(std::memory_order_relaxed);
+		const auto nodeCullHits = g_doorwayNodeCullHits.load(std::memory_order_relaxed);
+		const auto nonMainHits = g_nonMainMergedHits.load(std::memory_order_relaxed);
+		const auto shadowDoorHits = g_shadowDoorCullHits.load(std::memory_order_relaxed);
+		const auto shadowNodeHits = g_shadowNodeCullHits.load(std::memory_order_relaxed);
+		const auto paraHits = g_parabolicMergedHits.load(std::memory_order_relaxed);
 		const auto rmHits = g_roomCullHits.load(std::memory_order_relaxed);
 		const auto psHits = g_portalSharedHits.load(std::memory_order_relaxed);
 
@@ -8439,8 +8831,8 @@ namespace Portal::RemoteCellLite
 			}
 			g_mergeParent.reset();
 			if (Config::Get().verboseLog) {
-				logger::info("[RemoteCell] UnmergeFromWorld restored EXTERIOR {} (cullHits: process1={} lodShadowSkips={} rooms={} portalShared={})",
-					DescribeCell(g_heldCell), p1Hits, lodSkipHits, rmHits, psHits);
+				logger::info("[RemoteCell] UnmergeFromWorld restored EXTERIOR {} (cullHits: process1={} doorCull={} nodeCull={} nonMain={} shadowDoor={} shadowNode={} lodShadowSkips={} parabolicMerged={} rooms={} portalShared={})",
+					DescribeCell(g_heldCell), p1Hits, doorCullHits, nodeCullHits, nonMainHits, shadowDoorHits, shadowNodeHits, lodSkipHits, paraHits, rmHits, psHits);
 			}
 			return;
 		}
@@ -8499,8 +8891,8 @@ namespace Portal::RemoteCellLite
 		}
 		g_mergeParent.reset();
 		if (Config::Get().verboseLog) {
-			logger::info("[RemoteCell] UnmergeFromWorld restored {} (cullHits: process1={} rooms={} portalShared={})",
-				DescribeCell(g_heldCell), p1Hits, rmHits, psHits);
+			logger::info("[RemoteCell] UnmergeFromWorld restored {} (cullHits: process1={} doorCull={} nodeCull={} nonMain={} shadowDoor={} shadowNode={} parabolicMerged={} rooms={} portalShared={})",
+				DescribeCell(g_heldCell), p1Hits, doorCullHits, nodeCullHits, nonMainHits, shadowDoorHits, shadowNodeHits, paraHits, rmHits, psHits);
 		}
 	}
 

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <iosfwd>
 
@@ -47,6 +48,7 @@ namespace Portal::Config
 		// [PortalM2]
 		bool          enableLiveDoorway = true;
 		bool          previewPhysics = true;
+		bool          npcDoorTravel = true;
 		bool          nativeClipMask = true;
 		bool          roomCullBypass = true;
 		bool          animateMergedRefs = true;
@@ -85,6 +87,16 @@ namespace Portal::Config
 		static constexpr bool riverwoodFrame = true;
 		static constexpr bool skipArcadiaWithAssetDoctor = true;
 	};
+
+	struct FastFlags
+	{
+		std::atomic<bool> verboseLog{ false };
+		std::atomic<bool> roomCullBypass{ true };
+		std::atomic<bool> nativeClipMask{ true };
+		std::atomic<bool> exteriorLightingSwap{ true };
+		std::atomic<bool> autoFallbackClipMask{ true };
+	};
+	inline FastFlags g_fast{};
 
 	inline constexpr char IniPath[] = "Data/SKSE/Plugins/Threshold.ini";
 	inline constexpr char LangPath[] = "Data/SKSE/Plugins/Threshold_Lang.ini";

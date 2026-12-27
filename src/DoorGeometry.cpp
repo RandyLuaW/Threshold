@@ -724,7 +724,7 @@ namespace Portal::DoorGeometry
 			std::vector<TwoSidedSaved>     shaderFlags;
 			std::vector<CollisionSaved>    collisions;
 			std::vector<ControllerSaved>   frozenControllers;
-			std::unordered_set<const RE::NiAVObject*> exemptLeafSubtree;
+			std::vector<const RE::NiAVObject*> exemptLeafSubtree;
 		} g_door;
 
 		struct PendingLinkedRestore
@@ -972,7 +972,7 @@ namespace Portal::DoorGeometry
 				if (obj->AsGeometry() && !IsDoorToBlack(obj)) {
 					++shapes;
 					hidden += obj->GetAppCulled() ? 1u : 0u;
-					exempt += g_door.exemptLeafSubtree.contains(obj) ? 1u : 0u;
+					exempt += (std::ranges::find(g_door.exemptLeafSubtree, obj) != g_door.exemptLeafSubtree.end()) ? 1u : 0u;
 				}
 			});
 			bool parentHidden = false;
@@ -1492,7 +1492,9 @@ namespace Portal::DoorGeometry
 			}
 			DisableSubtreeCollision(tr.target, hostWorld);
 			WalkSubtree(tr.target, [&](RE::NiAVObject* a_obj) {
-				g_door.exemptLeafSubtree.insert(a_obj);
+				if (std::ranges::find(g_door.exemptLeafSubtree, a_obj) == g_door.exemptLeafSubtree.end()) {
+					g_door.exemptLeafSubtree.push_back(a_obj);
+				}
 				if (auto* geo = a_obj->AsGeometry()) {
 					if (auto* prop = geo->GetGeometryRuntimeData().properties[RE::BSGeometry::States::kEffect].get()) {
 						if (auto* shaderProp = netimmerse_cast<RE::BSShaderProperty*>(prop)) {
@@ -1842,7 +1844,12 @@ namespace Portal::DoorGeometry
 		if (!a_object || g_door.exemptLeafSubtree.empty()) {
 			return false;
 		}
-		return g_door.exemptLeafSubtree.contains(a_object);
+		for (const auto* p : g_door.exemptLeafSubtree) {
+			if (p == a_object) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	bool ActiveApertureIsSane() noexcept

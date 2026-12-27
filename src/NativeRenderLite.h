@@ -1,5 +1,6 @@
 #pragma once
 
+#include "DoorwayCull.h"
 #include "FrameClip.h"
 #include <RE/Skyrim.h>
 
@@ -25,6 +26,16 @@ namespace Portal::NativeRenderLite
 		RE::TESWorldSpace* worldSpace = nullptr;
 	};
 
+	struct CullFrame
+	{
+		const RE::NiAVObject* mergedRoot = nullptr;
+		const RE::NiAVObject* distantRoot = nullptr;
+		bool                  active = false;
+		bool                  doorVisible = true;
+		bool                  subFrustumValid = false;
+		DoorwayCull::Plane    planes[5]{};
+	};
+
 	void               InstallPreD3DHooks();
 	[[nodiscard]] bool InstallHooks();
 	[[nodiscard]] bool Ready() noexcept;
@@ -33,6 +44,12 @@ namespace Portal::NativeRenderLite
 
 	[[nodiscard]] bool InteriorActorInDoor(const RE::NiAVObject* root, const RE::NiCamera* camera,
 		const RE::NiBound& bound) noexcept;
+
+	[[nodiscard]] std::uint64_t DoorGeneration() noexcept;
+	[[nodiscard]] std::uint32_t MainCullSeq() noexcept;
+	[[nodiscard]] CullFrame     BeginCullFrame(const RE::NiAVObject* root, const RE::BSCullingProcess* process) noexcept;
+	[[nodiscard]] CullFrame     LastMainCull(const RE::NiAVObject* root) noexcept;
+	void                        RecordEarlyCull(bool wholeDoorway) noexcept;
 
 	void SetDoor(const DoorwayMaskSpec& a_spec, const FrameClip::Alternative& probe);
 	void ClearDoor();

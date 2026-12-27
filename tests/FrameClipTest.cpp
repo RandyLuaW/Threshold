@@ -1,3 +1,4 @@
+#include "DoorwayCull.h"
 #include "FrameClip.h"
 #include "PreviewPhysics.h"
 #include "VerticalDoor.h"
@@ -427,5 +428,122 @@ int main()
 	Check(t.planned == 3 && t.bound == 2 && t.failed == 1, "failed binds distinct from forwarded draws");
 	Check(t.draws == 5 && t.empty == 3 && t.depth == 2 && t.host == 1 && !t.edge && !t.other, "multiple draws and restore");
 	Check(t.sampled == 4 && t.wasEmpty == 3 && t.removed == 2 && t.added == 1, "paired transitions");
+	{
+		using namespace Portal::DoorwayCull;
+		// Helper: construct a 90-deg horizontal & vertical perspective camera frustum in world space.
+		auto makeRawFrustum = [](Vec3 eye, Vec3 fwd, Vec3 right, Vec3 up, double fNear, double fFar, double sign) {
+			std::array<RawNiPlane, 6> raw{};
+			auto pack = [sign](Vec3 n, Vec3 pt) -> RawNiPlane {
+				const double len = std::sqrt(Dot(n, n));
+				n = n * (1.0 / len);
+				// If sign == -1 (NetImmerse): dot(n,p) - constant >= 0 => constant = dot(n, pt).
+				// If sign == +1: dot(n,p) + constant >= 0 => constant = -dot(n, pt).
+				return { n.x, n.y, n.z, -sign * Dot(n, pt) };
+			};
+			raw[0] = pack(fwd, eye + fwd * fNear);                  // kNear
+			raw[1] = pack(fwd * -1.0, eye + fwd * fFar);            // kFar
+			raw[2] = pack(fwd + right, eye);                        // kLeft (inward normal points +right,+fwd)
+			raw[3] = pack(fwd - right, eye);                        // kRight
+			raw[4] = pack(fwd - up, eye);                           // kTop
+			raw[5] = pack(fwd + up, eye);                           // kBottom
+			return raw;
+		};
+		const Aperture door{
+			{ 100.0, 200.0, 0.0 },
+			{ 0.0, 1.0, 0.0 },
+			{ 1.0, 0.0, 0.0 },
+			{ 0.0, 0.0, 1.0 },
+			60.0, 96.0
+		};
+		const Vec3 eye{ 100.0, 0.0, 0.0 }; // 200 units on host side (eyeDist = -200)
+		// 1. Self-verification of NetImmerse (-1) and flipped (+1) plane constant conventions, plus rejections.
+		const auto rawFwd = makeRawFrustum(eye, { 0, 1, 0 }, { 1, 0, 0 }, { 0, 0, 1 }, 15.0, 10000.0, -1.0);
+		const auto frFwd = CameraFrustum::BuildAndVerify(rawFwd, 0x3Fu, eye, { 0, 1, 0 }, 15.0, 10000.0, false);
+		Check(frFwd.verified, "standard NetImmerse perspective frustum verifies");
+		const auto rawPlus = makeRawFrustum(eye, { 0, 1, 0 }, { 1, 0, 0 }, { 0, 0, 1 }, 15.0, 10000.0, 1.0);
+		const auto frPlus = CameraFrustum::BuildAndVerify(rawPlus, 0x3Fu, eye, { 0, 1, 0 }, 15.0, 10000.0, false);
+		Check(frPlus.verified, "alternate sign perspective frustum verifies");
+		Check(!CameraFrustum::BuildAndVerify(rawFwd, 0x3Fu, eye, { 0, 1, 0 }, 15.0, 10000.0, true).verified,
+		      "orthographic frustum conservatively rejected");
+		Check(!CameraFrustum::BuildAndVerify(rawFwd, 0x3Eu, eye, { 0, 1, 0 }, 15.0, 10000.0, false).verified,
+		      "missing near plane conservatively rejected");
+		auto rawBad = rawFwd;
+		rawBad[2].constant += 50.0; // side plane no longer passes through eye
+		Check(!CameraFrustum::BuildAndVerify(rawBad, 0x3Fu, eye, { 0, 1, 0 }, 15.0, 10000.0, false).verified,
+		      "corrupted side plane rejected");
+		// R77b: outward-facing NiPlane convention (normals negated, constant = dot(n_out, p0)) must also verify.
+		auto rawOutward = rawFwd;
+		for (auto& p : rawOutward) {
+			p.nx = -p.nx;
+			p.ny = -p.ny;
+			p.nz = -p.nz;
+			p.constant = -p.constant;
+		}
+		const auto frOutward = CameraFrustum::BuildAndVerify(rawOutward, 0x3Fu, eye, { 0, 1, 0 }, 15.0, 10000.0, false);
+		Check(frOutward.verified && ApertureInCameraFrustum(frOutward, door, eye),
+		      "outward-facing NiPlane convention auto-verifies");
+		// R77b: camera at world origin (0,0,0) still uniquely pins plane signs via kNear SignedDist(eye) == -fNear.
+		const Vec3 originEye{ 0.0, 0.0, 0.0 };
+		const auto rawOrigin = makeRawFrustum(originEye, { 0, 1, 0 }, { 1, 0, 0 }, { 0, 0, 1 }, 15.0, 10000.0, -1.0);
+		const auto frOrigin = CameraFrustum::BuildAndVerify(rawOrigin, 0x3Fu, originEye, { 0, 1, 0 }, 15.0, 10000.0, false);
+		Check(frOrigin.verified, "camera at world origin pins kNear sign uniquely");
+		// R77b: degenerate/infinite kFar plane (e.g. reverse-Z) drops only bit 1 and still verifies 5 planes.
+		auto rawNoFar = rawFwd;
+		rawNoFar[1] = { 0.0, 0.0, 0.0, 0.0 };
+		const auto frNoFar = CameraFrustum::BuildAndVerify(rawNoFar, 0x3Fu, eye, { 0, 1, 0 }, 15.0, 10000.0, false);
+		Check(frNoFar.verified && (frNoFar.activeMask & (1u << 1)) == 0u &&
+		      ApertureInCameraFrustum(frNoFar, door, eye),
+		      "degenerate kFar plane drops bit 1 without invalidating frustum");
+
+		// 2. Layer 1 whole-doorway frustum culling checks.
+		Check(ApertureInCameraFrustum(frFwd, door, eye), "looking straight at doorway is visible");
+		const auto rawBack = makeRawFrustum(eye, { 0, -1, 0 }, { -1, 0, 0 }, { 0, 0, 1 }, 15.0, 10000.0, -1.0);
+		const auto frBack = CameraFrustum::BuildAndVerify(rawBack, 0x3Fu, eye, { 0, -1, 0 }, 15.0, 10000.0, false);
+		Check(frBack.verified && !ApertureInCameraFrustum(frBack, door, eye), "looking 180 deg away culls doorway");
+		const auto rawSide = makeRawFrustum(eye, { 1, 0, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, 15.0, 10000.0, -1.0);
+		const auto frSide = CameraFrustum::BuildAndVerify(rawSide, 0x3Fu, eye, { 1, 0, 0 }, 15.0, 10000.0, false);
+		Check(frSide.verified && !ApertureInCameraFrustum(frSide, door, eye), "looking 90 deg sideways culls doorway");
+		const auto rawUp = makeRawFrustum(eye, { 0, 0, 1 }, { 1, 0, 0 }, { 0, -1, 0 }, 15.0, 10000.0, -1.0);
+		const auto frUp = CameraFrustum::BuildAndVerify(rawUp, 0x3Fu, eye, { 0, 0, 1 }, 15.0, 10000.0, false);
+		Check(frUp.verified && !ApertureInCameraFrustum(frUp, door, eye), "looking straight up culls doorway");
+		// Partial edge peek: rotate ~55 deg right so left corner (x=40-12=28, y=200) is still inside kLeft.
+		const double ang = 55.0 * std::numbers::pi / 180.0;
+		const Vec3   fPeek{ std::sin(ang), std::cos(ang), 0.0 };
+		const Vec3   rPeek{ std::cos(ang), -std::sin(ang), 0.0 };
+		const auto   rawPeek = makeRawFrustum(eye, fPeek, rPeek, { 0, 0, 1 }, 15.0, 10000.0, -1.0);
+		const auto   frPeek = CameraFrustum::BuildAndVerify(rawPeek, 0x3Fu, eye, fPeek, 15.0, 10000.0, false);
+		Check(frPeek.verified && ApertureInCameraFrustum(frPeek, door, eye), "doorway corner peeking at FOV edge stays visible");
+		// Giant doorway filling >100% of screen: all 4 corners lie outside opposite planes -> MUST stay visible!
+		const Aperture giant{ { 100.0, 200.0, 0.0 }, { 0, 1, 0 }, { 1, 0, 0 }, { 0, 0, 1 }, 500.0, 500.0 };
+		Check(ApertureInCameraFrustum(frFwd, giant, eye), "giant doorway spanning beyond all 4 FOV edges stays visible");
+		// Near-eye guard: standing 10 units from doorway turning away MUST stay visible.
+		const Vec3 nearEye{ 100.0, 190.0, 0.0 };
+		const auto rawNearBack = makeRawFrustum(nearEye, { 0, -1, 0 }, { -1, 0, 0 }, { 0, 0, 1 }, 15.0, 10000.0, -1.0);
+		const auto frNearBack = CameraFrustum::BuildAndVerify(rawNearBack, 0x3Fu, nearEye, { 0, -1, 0 }, 15.0, 10000.0, false);
+		Check(frNearBack.verified && ApertureInCameraFrustum(frNearBack, door, nearEye), "near-eye guard prevents threshold culling");
+		Check(ApertureInCameraFrustum(CameraFrustum{}, door, eye), "unverified frustum stays conservatively visible");
+
+		// 3. Layer 2 conservative 5-plane doorway sub-frustum sphere culling checks.
+		Plane sub[5]{};
+		Check(!BuildConservativeDoorwayPlanes(door, nearEye, sub), "near-eye guard disables Layer 2 sub-frustum");
+		Check(BuildConservativeDoorwayPlanes(door, eye, sub), "conservative 5 doorway planes build cleanly");
+		Check(!SphereOutsideDoorway(sub, { 100.0, 400.0, 0.0 }, 40.0), "sphere directly behind doorway stays visible");
+		Check(SphereOutsideDoorway(sub, { 600.0, 300.0, 0.0 }, 40.0), "sphere behind right wall is early-culled");
+		Check(SphereOutsideDoorway(sub, { -400.0, 300.0, 0.0 }, 40.0), "sphere behind left wall is early-culled");
+		Check(SphereOutsideDoorway(sub, { 100.0, 100.0, 0.0 }, 40.0), "sphere strictly on host side is early-culled");
+		// Grazing edge: at y=400 (2x doorway distance), expanded halfWidth = (60+4)*2 = 128 => x=228 is edge.
+		// Sphere at x=230 with r=10 + minMargin=8 overlaps the padded plane and must NOT be early-culled!
+		Check(!SphereOutsideDoorway(sub, { 230.0, 400.0, 0.0 }, 10.0), "sphere grazing doorway edge passes through to GPU DoorClip");
+		// R77b: 64u shadow cushion keeps near-threshold shadow casters while still culling far back rooms.
+		Check(!SphereOutsideDoorway(sub, { 260.0, 400.0, 0.0 }, 20.0, 64.0, 0.08),
+		      "wide shadow cushion preserves near-edge shadow casters");
+		Check(SphereOutsideDoorway(sub, { 600.0, 300.0, 0.0 }, 40.0, 64.0, 0.08),
+		      "wide shadow cushion still culls deep off-cone interior room");
+		Check(!SphereOutsideDoorway(sub, { 600.0, 300.0, 0.0 }, 0.0) &&
+		      !SphereOutsideDoorway(sub, { 600.0, 300.0, 0.0 }, -5.0) &&
+		      !SphereOutsideDoorway(sub, { 600.0, 300.0, 0.0 }, missing) &&
+		      !SphereOutsideDoorway(sub, { 600.0, 300.0, 0.0 }, 60000.0),
+		      "invalid/zero/NaN/huge bounds are never early-culled");
+	}
 	std::printf("PASS FrameClip %d checks\n", tests);
 }

@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
 
 project(Threshold
-    VERSION 1.0.3
+    VERSION 1.0.4
     LANGUAGES CXX ASM_MASM
 )
 
@@ -23,6 +23,7 @@ add_library(${PROJECT_NAME} SHARED
     src/SkyPass.h
     src/DoorClip.h
     src/DoorClip.cpp
+    src/DoorwayCull.h
     $<TARGET_OBJECTS:CellRetention>
     src/Config.h
     src/Config.cpp
@@ -57,6 +58,9 @@ add_library(${PROJECT_NAME} SHARED
     src/WeatherPreview.cpp
     src/NativeRenderLite.h
     src/NativeRenderLite.cpp
+    src/NpcWalk.h
+    src/NpcDoor.h
+    src/NpcDoor.cpp
     src/RemoteCellLite.h
     src/RemoteCellLite.cpp
     src/SeamlessTravel.h
@@ -84,7 +88,7 @@ target_include_directories(${PROJECT_NAME} PRIVATE
 )
 
 target_compile_definitions(${PROJECT_NAME} PRIVATE
-    THRESHOLD_VERSION_STR="1.0.3"
+    THRESHOLD_VERSION_STR="1.0.4"
     WIN32_LEAN_AND_MEAN
     NOMINMAX
 )
@@ -138,6 +142,10 @@ target_compile_options(FrameClipTest PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/utf-8;/
 add_executable(DoorSwingTest EXCLUDE_FROM_ALL tests/DoorSwingTest.cpp)
 target_include_directories(DoorSwingTest PRIVATE src)
 target_compile_options(DoorSwingTest PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/utf-8;/W4;/permissive->")
+
+add_executable(NpcWalkTest EXCLUDE_FROM_ALL tests/NpcWalkTest.cpp)
+target_include_directories(NpcWalkTest PRIVATE src)
+target_compile_options(NpcWalkTest PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:/utf-8;/W4;/permissive->")
 
 add_executable(ThresholdRenderTest EXCLUDE_FROM_ALL tests/ThresholdRenderTest.cpp src/DoorClip.cpp $<TARGET_OBJECTS:CellRetention>)
 target_include_directories(ThresholdRenderTest PRIVATE src)

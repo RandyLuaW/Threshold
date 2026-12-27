@@ -178,6 +178,8 @@ namespace Portal::Config
 					out.enableLiveDoorway = ParseBool(val, out.enableLiveDoorway);
 				} else if (key == "bpreviewphysics") {
 					out.previewPhysics = ParseBool(val, out.previewPhysics);
+				} else if (key == "bnpcdoortravel") {
+					out.npcDoorTravel = ParseBool(val, out.npcDoorTravel);
 				} else if (key == "bnativeclipmask") {
 					out.nativeClipMask = ParseBool(val, out.nativeClipMask);
 				} else if (key == "broomcullbypass") {
@@ -229,6 +231,11 @@ namespace Portal::Config
 	{
 		std::scoped_lock lock(g_write);
 		g_active = settings;
+		g_fast.verboseLog.store(settings.verboseLog, std::memory_order_relaxed);
+		g_fast.roomCullBypass.store(settings.roomCullBypass, std::memory_order_relaxed);
+		g_fast.nativeClipMask.store(settings.nativeClipMask, std::memory_order_relaxed);
+		g_fast.exteriorLightingSwap.store(settings.exteriorLightingSwap, std::memory_order_relaxed);
+		g_fast.autoFallbackClipMask.store(settings.autoFallbackClipMask, std::memory_order_relaxed);
 		g_revision.fetch_add(1, std::memory_order_release);
 	}
 
@@ -256,10 +263,10 @@ namespace Portal::Config
 			return;
 		}
 		Publish(cfg);
-		logger::info("[Config] loaded {} (enabled={} intent={} ext2int={} int2int={} int2ext={} live={} previewPhysics={} gates={} skipVertical={} os227={} dialWeather={} verbose={})",
+		logger::info("[Config] loaded {} (enabled={} intent={} ext2int={} int2int={} int2ext={} live={} previewPhysics={} npcDoor={} gates={} skipVertical={} os227={} dialWeather={} verbose={})",
 			iniPath.string(), cfg.enabled, cfg.intentPreAttach,
 			cfg.allowExteriorToInterior, cfg.allowInteriorToInterior, cfg.allowInteriorToExterior,
-			cfg.enableLiveDoorway, cfg.previewPhysics, cfg.allowCityGates, cfg.skipVerticalDoors,
+			cfg.enableLiveDoorway, cfg.previewPhysics, cfg.npcDoorTravel, cfg.allowCityGates, cfg.skipVerticalDoors,
 			cfg.openShaders227, cfg.dialWeatherPreview, cfg.verboseLog);
 		if (cfg.verboseLog) {
 			logger::info("[Config] detail (dist={:.0f}/{:.0f} extDist={:.0f}/{:.0f} dot>={:.2f} hold={:.2f}s settle={:.2f}s quiet={:.2f}s handExt={} skipAutosave={} shieldLF={} gpuProbe={} M2[clip={} roomCull={} anim={} actors={} extSky={} extLOD={} extLight={} skyBackdrop={} open={:.2f}s swing={:.0f}deg/keepVanilla>={:.0f}deg cross={:.1f} cooldown={:.2f}s autoFallbackClip={} ratio={:.2f} windows={}])",

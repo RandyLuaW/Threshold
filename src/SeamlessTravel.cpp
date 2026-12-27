@@ -7,6 +7,7 @@
 #include "LoadingFlowBridge.h"
 #include "MotionProbe.h"
 #include "NativeRenderLite.h"
+#include "NpcDoor.h"
 #include "RemoteCellLite.h"
 #include "WeatherPreview.h"
 
@@ -578,6 +579,7 @@ namespace Portal::SeamlessTravel
 				RemoteCellLite::FlushPendingDetaches(false);
 				if (!g_pending && !g_activeTrip) {
 					RemoteCellLite::StepAtEndOfFrame();
+					NpcDoor::CheckLandingSupport();
 				}
 				if (g_pending) {
 					const auto trip = *g_pending;

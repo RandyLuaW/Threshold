@@ -73,6 +73,8 @@ namespace Portal::RemoteCellLite
 	[[nodiscard]] bool                                   HeldIsExterior() noexcept;
 	[[nodiscard]] RE::TESWorldSpace*                     HeldWorldSpace() noexcept;
 	[[nodiscard]] bool                                   HoldsExteriorGrid(const RE::TESWorldSpace* a_ws, std::int16_t a_gx, std::int16_t a_gy) noexcept;
+	[[nodiscard]] RE::TESObjectCELL*                     FindHeldExteriorCell(const RE::TESWorldSpace* a_ws, std::int16_t a_gx, std::int16_t a_gy) noexcept;
+	[[nodiscard]] bool                                   IsPreviewPhysicsActive(const RE::TESObjectCELL* a_cell) noexcept;
 	[[nodiscard]] bool                                   IsReady() noexcept;
 	[[nodiscard]] bool                                   Holds(const RE::TESObjectCELL* a_cell) noexcept;
 	[[nodiscard]] bool                                   HasHandedDestination() noexcept;

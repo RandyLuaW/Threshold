@@ -8,6 +8,7 @@
 #include "LoadingFlowBridge.h"
 #include "NativeRenderLite.h"
 #include "MotionProbe.h"
+#include "NpcDoor.h"
 #include "PortalMenu.h"
 #include "PreviewPhysics.h"
 #include "RemoteCellLite.h"
@@ -47,6 +48,7 @@ namespace Portal::Scanner
 		std::int16_t       g_candidateGX = 0;
 		std::int16_t       g_candidateGY = 0;
 		float              g_candidateHoldSec = 0.0f;
+		bool               g_npcCandidate = false;
 		DoorSwitch         g_switchDelay{};
 		ReturnGaze         g_returnGaze{};
 		SwitchPress        g_press{};
@@ -66,6 +68,7 @@ namespace Portal::Scanner
 			g_candidateGX = 0;
 			g_candidateGY = 0;
 			g_candidateHoldSec = 0.0f;
+			g_npcCandidate = false;
 			g_switchDelay = {};
 		}
 
@@ -113,7 +116,8 @@ namespace Portal::Scanner
 			const float lat = std::abs(dp.x * ap.right.x + dp.y * ap.right.y);
 			const float dz = std::abs(p.z - ap.center.z);
 
-			if (depth >= a_cfg.crossThreshold &&
+			if (NpcDoor::MayCross(depth, a_cfg.crossThreshold) &&
+			    depth >= a_cfg.crossThreshold &&
 			    depth <= ap.halfDepth + 96.0f &&
 			    lat <= ap.halfWidth + 28.0f &&
 			    dz <= ap.halfHeight + 36.0f) {
@@ -129,6 +133,7 @@ namespace Portal::Scanner
 					logger::info("[Scanner] Walk-through crossing -> door=0x{:08X} destCell=0x{:08X} (depth={:.1f}, lat={:.1f})",
 						mapping->sourceDoorID, g_openDestCellID, depth, lat);
 				}
+				NpcDoor::Reset("playerCross");
 				SeamlessTravel::RequestCrossing({
 					mapping->sourceDoorID,
 					g_openSourceDoorID,
@@ -167,6 +172,7 @@ namespace Portal::Scanner
 			RE::TESWorldSpace* worldSpace = nullptr;
 			std::int16_t       gridX = 0;
 			std::int16_t       gridY = 0;
+			bool               npc = false;
 		};
 
 		// Strictly read-only exterior target resolver: NEVER calls TESDataHandler::LoadCell during scanning
@@ -322,6 +328,68 @@ namespace Portal::Scanner
 			return (a_ctx.policyFlags & kDisqualifyingExt) == 0u;
 		}
 
+		// Shared live doorway open path for both player activations and NPC doorway trips.
+		// An NPC activation must never reach RouteDoor's hot-cut, host-fallback, or switch-buffer branches.
+		bool OpenLive(RE::TESObjectREFR* sourceDoor, RE::TESObjectCELL* hostCell,
+		              RE::FormID activated, bool readyExteriorMatch, bool gate, bool npc)
+		{
+			const auto cfg = Config::Get();
+			auto*      held = RemoteCellLite::HeldCell();
+			if (!sourceDoor || !hostCell || !held || !RemoteCellLite::IsReady() ||
+			    !cfg.enableLiveDoorway || !NativeRenderLite::Ready()) {
+				return false;
+			}
+			const RE::FormID doorID = sourceDoor->GetFormID();
+			const RE::FormID resolvedDestID = held->GetFormID();
+			RE::NiPointer<RE::TESObjectREFR> linkedDoor;
+			if (auto* tp = sourceDoor->extraList.GetByType<RE::ExtraTeleport>(); tp && tp->teleportData) {
+				linkedDoor = tp->teleportData->linkedDoor.get();
+			}
+			if (linkedDoor &&
+			    !DoorGeometry::LiesFlat(sourceDoor) &&
+			    DoorGeometry::CanAnimateOpen(sourceDoor) &&
+			    DoorGeometry::BeginOpen(sourceDoor, linkedDoor.get(), cfg.doorOpenDurationSec)) {
+				if (const auto* mapping = DoorGeometry::ActiveMapping();
+				    mapping && mapping->valid &&
+				    RemoteCellLite::MergeToWorld(mapping->previewToSource, hostCell, sourceDoor)) {
+					if (auto* mergedRoot = RemoteCellLite::MergedRoot()) {
+						NativeRenderLite::DoorwayMaskSpec spec{};
+						spec.center = mapping->aperture.center;
+						spec.inward = mapping->aperture.inward;
+						spec.right = mapping->aperture.right;
+						spec.up = mapping->aperture.up;
+						spec.halfWidth = mapping->aperture.halfWidth;
+						spec.halfHeight = mapping->aperture.halfHeight;
+						spec.mergedRoot = mergedRoot;
+						// Both sides of a gate are already outdoors. Retain clipping without
+						// applying the indoor host's light, fog or sky replacement passes.
+						spec.isExterior = readyExteriorMatch && !gate;
+						spec.toSourceRotate = mapping->previewToSource.rotate;
+						spec.toSourceTranslate = mapping->previewToSource.translate;
+						spec.worldSpace = readyExteriorMatch ? RemoteCellLite::HeldWorldSpace() : nullptr;
+						spec.weatherView = ++g_weatherView;
+						NativeRenderLite::SetDoor(spec, mapping->probe);
+						if (gate && cfg.verboseLog)
+							logger::info("[CityGate] open door={:08X} linked={:08X} to={:08X} center={:08X} yawDelta={:.4f}",
+								doorID, mapping->linkedDoorID, spec.worldSpace->GetFormID(), resolvedDestID, mapping->yawDelta);
+						g_openDestCellID = resolvedDestID;
+						g_openSourceDoorID = activated;
+						g_doorwayOpenedAt = Clock::now();
+						if (cfg.verboseLog) {
+							logger::info("[{}] LIVE DOORWAY OPEN ({}) -> door 0x{:08X}, destCell 0x{:08X}",
+								npc ? "NpcDoor" : "DoorIntercept",
+								readyExteriorMatch ? "EXTERIOR" : "INTERIOR", doorID, resolvedDestID);
+						}
+						return true;
+					}
+				}
+				logger::warn("[DoorIntercept] M2 merge failed for door 0x{:08X}, fallback={}",
+					doorID, npc ? "NPC" : (gate ? "host" : "hot cut"));
+				ClosePortalImmediate();
+			}
+			return false;
+		}
+
 		[[nodiscard]] std::optional<DoorCandidate> FindBestIntentDoor(RE::PlayerCharacter* a_player, bool guardReturn)
 		{
 			const auto& cfg = Config::Get();
@@ -349,9 +417,13 @@ namespace Portal::Scanner
 			const auto      pos = a_player->GetPosition();
 			const auto      look = PlayerLookDirXY(a_player);
 			const float     scanRadius = scanExterior ? std::max(cfg.preAttachDistance, cfg.exteriorPreAttachDistance) : cfg.preAttachDistance;
+			const bool      idleNpc = cfg.npcDoorTravel && cfg.enableLiveDoorway && cfg.nativeClipMask && cfg.showMergedActors &&
+			                          !fromInterior && cfg.allowExteriorToInterior && !RemoteCellLite::HeldCell() &&
+			                          !SeamlessTravel::HasPendingTrip() && !g_press.target.door;
+			const float     radius = idleNpc ? std::max(scanRadius, std::min(500.0f, cfg.detachDistance - 40.0f)) : scanRadius;
 			const float     intDistSq = cfg.preAttachDistance * cfg.preAttachDistance;
 			const float     extDistSq = cfg.exteriorPreAttachDistance * cfg.exteriorPreAttachDistance;
-			const float     maxDistSq = scanRadius * scanRadius;
+			const float     maxDistSq = radius * radius;
 			constexpr float kCloseAlwaysAttachDist = 200.0f;
 			constexpr float kExtCloseAlwaysAttachDist = 300.0f;
 			std::vector<DoorCandidate> candidates;
@@ -371,7 +443,7 @@ namespace Portal::Scanner
 				const float horizSq = dx * dx + dy * dy;
 				const bool gateBase = gates && CityGate::CandidateBase(scanWorld->GetFormID(), base->GetFormID());
 				if (horizSq > maxDistSq || std::abs(dz) > (scanExterior ? 500.0f : 320.0f) ||
-				    (gates && !gateBase && (horizSq > intDistSq || std::abs(dz) > 320.0f || !cfg.allowExteriorToInterior)) ||
+				    (gates && !gateBase && ((horizSq > intDistSq && !idleNpc) || std::abs(dz) > 320.0f || !cfg.allowExteriorToInterior)) ||
 				    a_ref->IsDisabled() || a_ref->IsDeleted() || a_ref->IsLocked()) {
 					return RE::BSContainer::ForEachResult::kContinue;
 				}
@@ -410,7 +482,7 @@ namespace Portal::Scanner
 
 				const float limitSq = toInterior ? intDistSq : extDistSq;
 				const float limitZ = toInterior ? 320.0f : 500.0f;
-				if (horizSq > limitSq || std::abs(dz) > limitZ) {
+				if ((horizSq > limitSq && !(idleNpc && toInterior)) || std::abs(dz) > limitZ) {
 					return RE::BSContainer::ForEachResult::kContinue;
 				}
 
@@ -420,7 +492,10 @@ namespace Portal::Scanner
 					dot = (dx * look.x + dy * look.y) / horizDist;
 				}
 				const float closeDist = toInterior ? kCloseAlwaysAttachDist : kExtCloseAlwaysAttachDist;
-				if (!ReturnGaze::Allows(dot, cfg.preAttachMinDot, horizDist <= closeDist, !toInterior && (guardReturn || gates))) {
+				const bool  normal = horizSq <= limitSq &&
+					ReturnGaze::Allows(dot, cfg.preAttachMinDot, horizDist <= closeDist, !toInterior && (guardReturn || gates));
+				if (!normal && !(idleNpc && toInterior && horizDist <= 500.0f &&
+				    NpcDoor::WantsDoor(a_player, a_ref, horizDist, cfg.detachDistance))) {
 					return RE::BSContainer::ForEachResult::kContinue;
 				}
 
@@ -442,7 +517,7 @@ namespace Portal::Scanner
 						}
 						return RE::BSContainer::ForEachResult::kContinue;
 					}
-					candidates.push_back(DoorCandidate{ a_ref, destCell, a_ref->GetFormID(), horizDist, dot, false, nullptr, 0, 0 });
+					candidates.push_back(DoorCandidate{ a_ref, destCell, a_ref->GetFormID(), horizDist, dot, false, nullptr, 0, 0, !normal });
 				} else {
 					RE::TESWorldSpace* ws = nullptr;
 					std::int16_t       gx = 0;
@@ -463,7 +538,7 @@ namespace Portal::Scanner
 			// Walk interiorCell (+0xC0) or attached gridCells (+0x78) directly instead of calling
 			// RE::TES::ForEachReferenceInRange, which reads TES::worldSpace at +0x140 (SE layout)
 			// in multi-runtime CommonLibSSE-NG builds and crashes on AE 1.6.1130+ (worldSpace at +0x148).
-			const float queryRadius = scanRadius + 96.0f;
+			const float queryRadius = radius + 96.0f;
 			if (tes->interiorCell) {
 				tes->interiorCell->ForEachReferenceInRange(pos, queryRadius, visitRef);
 			} else if (tes->gridCells && tes->gridCells->cells &&
@@ -490,9 +565,9 @@ namespace Portal::Scanner
 			if (candidates.empty()) {
 				return std::nullopt;
 			}
-			// Prefer closest door weighted slightly by gaze alignment.
+			// Prefer closest player-gaze door weighted slightly by gaze alignment; idle NPC warmups rank behind player gaze.
 			const auto best = std::ranges::min_element(candidates, {}, [](const DoorCandidate& a_c) {
-				return a_c.horizDist - a_c.dot * 45.0f;
+				return a_c.horizDist - a_c.dot * 45.0f + (a_c.npc ? 10000.0f : 0.0f);
 			});
 			return *best;
 		}
@@ -602,6 +677,7 @@ namespace Portal::Scanner
 					if (cfg.verboseLog) {
 						logger::info("[CityGate] cancel door={:08X} reason=sourceOrLink", RemoteCellLite::HeldDoor());
 					}
+					NpcDoor::Reset("gate");
 					ClosePortalImmediate();
 					RemoteCellLite::Release(false);
 					ClearCandidate();
@@ -613,6 +689,7 @@ namespace Portal::Scanner
 			auto*      ui = RE::UI::GetSingleton();
 			const bool paused = ui && ui->GameIsPaused();
 			DoorGeometry::TickPendingLinkedRestore(a_player, paused ? 0.0f : a_delta);
+			if (!paused) NpcDoor::Tick(a_player, a_delta, g_press.pending);
 
 			if (!DoorGeometry::IsFullyClosed()) {
 				const bool wasClosing = DoorGeometry::IsClosing();
@@ -664,6 +741,7 @@ namespace Portal::Scanner
 					outOfRange = (horizSq > detachDist * detachDist) || (std::abs(dp.z) > maxVertDist);
 				}
 				if (outOfRange) {
+					NpcDoor::Reset("distance");
 					if (cfg.verboseLog) {
 						logger::info("[Scanner] Player moved away from door 0x{:08X} (horizDist={:.0f} > {:.0f}); releasing {} 0x{:08X}",
 							RemoteCellLite::HeldDoor(), distLog, detachDist, heldIsExt ? "exterior" : "cell", held->GetFormID());
@@ -731,7 +809,7 @@ namespace Portal::Scanner
 						if (destCell && destCell->IsInteriorCell()) {
 							const auto  dp = doorRef->GetPosition() - curPos;
 							const float horizSq = dp.x * dp.x + dp.y * dp.y;
-							if (horizSq <= cfg.preAttachDistance * cfg.preAttachDistance && std::abs(dp.z) <= 320.0f) {
+							if ((horizSq <= cfg.preAttachDistance * cfg.preAttachDistance || g_npcCandidate) && std::abs(dp.z) <= 320.0f) {
 								const float horizDist = std::sqrt(horizSq);
 								float       dot = 1.0f;
 								if (horizDist > 1.0f) {
@@ -742,8 +820,11 @@ namespace Portal::Scanner
 								const bool      gazeOk = (horizDist > kCloseAlwaysAttachDist)
 								                             ? (dot >= cfg.preAttachMinDot)
 								                             : (dot >= 0.0f);
-								if (gazeOk) {
+								if (gazeOk && horizDist <= cfg.preAttachDistance) {
 									best = DoorCandidate{ doorRef, destCell, g_candidateDoor, horizDist, dot, false, nullptr, 0, 0 };
+								} else if (g_npcCandidate && cfg.npcDoorTravel && !RemoteCellLite::HeldCell() && curCell &&
+								           !curCell->IsInteriorCell() && horizDist <= std::min(500.0f, cfg.detachDistance - 40.0f)) {
+									best = DoorCandidate{ doorRef, destCell, g_candidateDoor, horizDist, dot, false, nullptr, 0, 0, true };
 								}
 							}
 						}
@@ -783,6 +864,7 @@ namespace Portal::Scanner
 				     ? (g_candidateWS == best->worldSpace && g_candidateGX == best->gridX && g_candidateGY == best->gridY)
 				     : (best->destCell != nullptr && g_candidateDestCell == best->destCell->GetFormID()));
 
+			g_npcCandidate = best->npc;
 			if (sameCandidate) {
 				g_candidateHoldSec += a_delta;
 			} else {
@@ -860,6 +942,17 @@ namespace Portal::Scanner
 							}
 						}
 					} else if (best->destCell && RemoteCellLite::Attachable(best->destCell)) {
+						if (best->npc) {
+							if (RemoteCellLite::HeldCell() || fromInt || !cfg.npcDoorTravel ||
+							    !NpcDoor::WantsDoor(a_player, best->door, best->horizDist, cfg.detachDistance)) {
+								ClearCandidate();
+								return;
+							}
+							if (cfg.verboseLog) {
+								logger::info("[NpcDoor] warm door={:08X} cell={:08X} distance={:.0f}",
+									best->doorID, best->destCell->GetFormID(), best->horizDist);
+							}
+						}
 						RemoteCellLite::Attach(best->destCell, best->doorID);
 					}
 				}
@@ -918,6 +1011,7 @@ namespace Portal::Scanner
 					if (ui && ui->GameIsPaused()) CancelSwitchPress("pause");
 				}
 				if (a_event && a_event->opening && a_event->menuName == RE::LoadingMenu::MENU_NAME) {
+					NpcDoor::Reset("loading");
 					CancelSwitchPress("loading");
 					ClosePortalImmediate();
 					SeamlessTravel::ForgetTrip();
@@ -951,6 +1045,53 @@ namespace Portal::Scanner
 	}
 
 	bool HooksReady() noexcept { return g_hooksInstalled; }
+
+	bool OpenNpcDoor(std::uint32_t a_doorID, std::uint32_t a_peerID)
+	{
+		const auto cfg = Config::Get();
+		auto*      player = RE::PlayerCharacter::GetSingleton();
+		auto*      host = player ? player->GetParentCell() : nullptr;
+		auto*      door = RE::TESForm::LookupByID<RE::TESObjectREFR>(a_doorID);
+		auto*      held = RemoteCellLite::HeldCell();
+		LoadingFlowDoorContext ctx{};
+		if (!host || !held || !door || !a_doorID || !a_peerID || !cfg.enabled || !cfg.npcDoorTravel ||
+		    g_press.pending || SeamlessTravel::HasPendingTrip() || !RemoteCellLite::IsReady() ||
+		    RemoteCellLite::HoldingCityGate() || !Bridge::QueryDoorPolicy(a_doorID, ctx) ||
+		    ctx.sourceDoorFormID != a_doorID || ctx.effectiveDoorFormID != a_doorID ||
+		    ctx.fromCellFormID != host->GetFormID() ||
+		    (ctx.policyFlags & kLF_DoorFlag_IsAutoOrFrameless) != 0u ||
+		    !PolicyEligible(ctx, host->IsInteriorCell())) {
+			return false;
+		}
+		const bool fromInterior = host->IsInteriorCell();
+		const bool exterior = RemoteCellLite::HeldIsExterior();
+		const bool toInterior = (ctx.policyFlags & kLF_DoorFlag_DestIsInterior) != 0u;
+		if (exterior == toInterior) return false;
+		if (toInterior && LocalCompat(cfg).SkipShop(fromInterior, ctx.destCellFormID)) return false;
+		if (exterior) {
+			if (!fromInterior || !cfg.allowInteriorToExterior) return false;
+			RE::TESWorldSpace* world = nullptr;
+			std::int16_t       x{}, y{};
+			RE::FormID         peer{};
+			if (!ResolveExteriorDoorTarget(door, ctx.destCellFormID, world, x, y, &peer) ||
+			    peer != a_peerID || !RemoteCellLite::HoldsExteriorGrid(world, x, y)) {
+				return false;
+			}
+		} else {
+			if (ctx.destCellFormID != held->GetFormID() ||
+			    !(fromInterior ? cfg.allowInteriorToInterior : cfg.allowExteriorToInterior)) {
+				return false;
+			}
+		}
+		auto* tp = door->extraList.GetByType<RE::ExtraTeleport>();
+		if (!tp || !tp->teleportData) return false;
+		auto peer = tp->teleportData->linkedDoor.get();
+		if (!peer || peer->GetFormID() != a_peerID) return false;
+		if (DoorGeometry::IsFullyClosed() && !OpenLive(door, host, a_doorID, exterior, false, true)) return false;
+		const auto* m = DoorGeometry::ActiveMapping();
+		return m && m->valid && m->sourceDoorID == a_doorID && m->linkedDoorID == a_peerID &&
+		       DoorGeometry::IsOpenOrOpening() && RemoteCellLite::IsMerged() && DoorGeometry::ActiveApertureIsSane();
+	}
 
 	bool OnDoorIntercept(const LoadingFlowDoorContext& a_ctx)
 	{
@@ -1028,6 +1169,7 @@ namespace Portal::Scanner
 			const bool isOurOwnDoor = (doorID == activeDoor) || (a_ctx.sourceDoorFormID == activeDoor) ||
 			                          (g_openSourceDoorID != 0 && doorID == g_openSourceDoorID);
 			if (isOurOwnDoor) {
+				if (NpcDoor::PlayerUse()) return route(true, "npcTakeover");
 				const float sinceOpenSec = std::chrono::duration<float>(Clock::now() - g_doorwayOpenedAt).count();
 				// fToggleCooldownSec == 0 disables echo filtering entirely (see INI notes).
 				const float echoWindowSec = cfg.toggleCooldownSec;
@@ -1046,6 +1188,7 @@ namespace Portal::Scanner
 				}
 				return route(true, "close");
 			}
+			NpcDoor::Reset("otherDoor");
 			ClosePortalImmediate();
 		}
 
@@ -1059,6 +1202,7 @@ namespace Portal::Scanner
 						doorID, RemoteCellLite::HeldDoor(), RemoteCellLite::IsReady(), a_ctx.policyFlags);
 			}
 			if (RemoteCellLite::HeldCell()) {
+				NpcDoor::Reset("policy");
 				const bool immediateRelease = RemoteCellLite::HeldIsExterior() ||
 				                              (RemoteCellLite::HeldCell()->GetFormID() == a_ctx.destCellFormID);
 				if (cfg.verboseLog) {
@@ -1105,53 +1249,8 @@ namespace Portal::Scanner
 
 		if (readyInteriorMatch || readyExteriorMatch) {
 			const RE::FormID resolvedDestID = RemoteCellLite::HeldCell()->GetFormID();
-			if (cfg.enableLiveDoorway && NativeRenderLite::Ready()) {
-				RE::NiPointer<RE::TESObjectREFR> linkedDoor;
-				if (sourceDoor) {
-					if (auto* tp = sourceDoor->extraList.GetByType<RE::ExtraTeleport>(); tp && tp->teleportData) {
-						linkedDoor = tp->teleportData->linkedDoor.get();
-					}
-				}
-				if (sourceDoor && linkedDoor &&
-				    !DoorGeometry::LiesFlat(sourceDoor) &&
-				    DoorGeometry::CanAnimateOpen(sourceDoor) &&
-				    DoorGeometry::BeginOpen(sourceDoor, linkedDoor.get(), cfg.doorOpenDurationSec)) {
-					if (const auto* mapping = DoorGeometry::ActiveMapping();
-					    mapping && mapping->valid &&
-					    RemoteCellLite::MergeToWorld(mapping->previewToSource, hostCell, sourceDoor)) {
-						if (auto* mergedRoot = RemoteCellLite::MergedRoot()) {
-							NativeRenderLite::DoorwayMaskSpec spec{};
-							spec.center = mapping->aperture.center;
-							spec.inward = mapping->aperture.inward;
-							spec.right = mapping->aperture.right;
-							spec.up = mapping->aperture.up;
-							spec.halfWidth = mapping->aperture.halfWidth;
-							spec.halfHeight = mapping->aperture.halfHeight;
-							spec.mergedRoot = mergedRoot;
-							// Both sides of a gate are already outdoors. Retain clipping without
-							// applying the indoor host's light, fog or sky replacement passes.
-							spec.isExterior = readyExteriorMatch && !gate;
-							spec.toSourceRotate = mapping->previewToSource.rotate;
-							spec.toSourceTranslate = mapping->previewToSource.translate;
-							spec.worldSpace = readyExteriorMatch ? RemoteCellLite::HeldWorldSpace() : nullptr;
-							spec.weatherView = ++g_weatherView;
-							NativeRenderLite::SetDoor(spec, mapping->probe);
-							if (gate && cfg.verboseLog)
-								logger::info("[CityGate] open door={:08X} linked={:08X} to={:08X} center={:08X} yawDelta={:.4f}",
-									doorID, mapping->linkedDoorID, spec.worldSpace->GetFormID(), resolvedDestID, mapping->yawDelta);
-							g_openDestCellID = resolvedDestID;
-							g_openSourceDoorID = a_ctx.sourceDoorFormID;
-							g_doorwayOpenedAt = Clock::now();
-							if (cfg.verboseLog) {
-								logger::info("[DoorIntercept] LIVE DOORWAY OPEN ({}) -> door 0x{:08X}, destCell 0x{:08X}",
-									readyExteriorMatch ? "EXTERIOR" : "INTERIOR", doorID, resolvedDestID);
-							}
-							return route(true, "live");
-						}
-					}
-					logger::warn("[DoorIntercept] M2 merge failed for door 0x{:08X}, fallback={}", doorID, gate ? "host" : "hot cut");
-					ClosePortalImmediate();
-				}
+			if (OpenLive(sourceDoor, hostCell, a_ctx.sourceDoorFormID, readyExteriorMatch, gate, false)) {
+				return route(true, "live");
 			}
 
 			if (gate) {
@@ -1174,6 +1273,7 @@ namespace Portal::Scanner
 		if (allowIntToExt)
 			RemoteCellLite::ObserveSwitchFallback(hostCellID, doorID);
 		if (RemoteCellLite::HeldCell()) {
+			NpcDoor::Reset("notReady");
 			// For any exterior held block or matching destination, detach synchronously so engine grid setup
 			// never collides with half-attached cells left in g_pendingDetaches.
 			const bool immediateRelease = RemoteCellLite::HeldIsExterior() || !toInterior ||
@@ -1211,6 +1311,7 @@ namespace Portal::Scanner
 
 	void OnGameLoadOrReset()
 	{
+		NpcDoor::Reset("load");
 		RemoteCellLite::CancelGateFallback();
 		CancelSwitchPress("reset");
 		ClosePortalImmediate();

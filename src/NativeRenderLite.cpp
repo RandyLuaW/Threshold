@@ -287,7 +287,60 @@ namespace Portal::NativeRenderLite
 
 		std::mutex                       g_stateLock;
 		std::optional<DoorwayMaskSpec>   g_door;
+		std::atomic<bool>                g_hasActiveDoor{ false };
 		bool                             g_ready = false;
+		std::atomic<std::uint64_t>       g_doorGen{ 1 };
+		std::atomic<bool>                g_lastMainCamDoorVisible{ true };
+		std::atomic<std::uint32_t>       g_mainCullSeq{ 0 };
+		CullFrame                        g_lastMainCull{};
+		std::atomic<std::uint64_t>       g_cullInitLoggedGen{ 0 };
+		std::atomic<std::uint64_t>       g_earlyCulledDoor{ 0 };
+		std::atomic<std::uint64_t>       g_earlyCulledNodes{ 0 };
+
+		// R79: Render-frame snapshot owned strictly by the world-render thread (cleared before RenderWorld returns).
+		bool                             g_inRenderWorld = false;
+		bool                             g_renderFrameHasDoor = false;
+		DoorwayMaskSpec                  g_renderFrameDoor{};
+		std::uint64_t                    g_renderFrameDoorGen = 0;
+		const RE::NiAVObject*            g_renderPlayer3D[2]{ nullptr, nullptr };
+
+		[[nodiscard]] const DoorwayMaskSpec* ActiveRenderDoor(
+			std::optional<DoorwayMaskSpec>& a_fallbackStorage,
+			std::uint64_t&                  a_outGen) noexcept
+		{
+			if (!g_hasActiveDoor.load(std::memory_order_acquire)) [[likely]] {
+				return nullptr;
+			}
+			const std::uint64_t gen = g_doorGen.load(std::memory_order_acquire);
+			if (g_inRenderWorld && g_renderFrameHasDoor && g_renderFrameDoorGen == gen) [[likely]] {
+				a_outGen = gen;
+				return &g_renderFrameDoor;
+			}
+			std::scoped_lock lock(g_stateLock);
+			a_outGen = g_doorGen.load(std::memory_order_relaxed);
+			if (!g_door) {
+				if (g_inRenderWorld) {
+					g_renderFrameHasDoor = false;
+					g_renderFrameDoorGen = a_outGen;
+				}
+				return nullptr;
+			}
+			if (g_inRenderWorld) {
+				g_renderFrameDoor = *g_door;
+				g_renderFrameHasDoor = true;
+				g_renderFrameDoorGen = a_outGen;
+				return &g_renderFrameDoor;
+			}
+			a_fallbackStorage = g_door;
+			return &*a_fallbackStorage;
+		}
+
+		void PublishMainCull(const CullFrame& f) noexcept
+		{
+			g_mainCullSeq.fetch_add(1, std::memory_order_acq_rel);
+			g_lastMainCull = f;
+			g_mainCullSeq.fetch_add(1, std::memory_order_release);
+		}
 
 		constexpr int kPlanesPerPiece = 5;
 		struct Job
@@ -304,6 +357,7 @@ namespace Portal::NativeRenderLite
 			std::uint64_t drawsCut = 0;
 			std::uint64_t drawsUncutNoGS = 0;
 			std::uint64_t drawsDropped = 0;
+			std::uint64_t skipDrawsDropped = 0;
 			std::uint64_t drawsUncut = 0;
 			std::uint64_t passesWhole = 0;
 			std::uint64_t passesLeftOut = 0;
@@ -1274,8 +1328,14 @@ namespace Portal::NativeRenderLite
 					auto* sl0 = a_pass->sceneLights[0];
 					if (worldScene && sl0 == worldScene->GetRuntimeData().sunLight && IsPlausibleUserPtr(sl0->light.get())) {
 						auto*       candidate = sl0->light.get();
+						static const RE::NiRTTI* s_dirLightRtti = nullptr;
 						const auto* rtti = candidate->GetRTTI();
-						const bool  isDirLight = rtti && rtti->GetName() && std::strcmp(rtti->GetName(), "NiDirectionalLight") == 0;
+						bool        isDirLight = (rtti && rtti == s_dirLightRtti);
+						if (!isDirLight && rtti && !s_dirLightRtti && rtti->GetName() &&
+						    std::strcmp(rtti->GetName(), "NiDirectionalLight") == 0) {
+							s_dirLightRtti = rtti;
+							isDirLight = true;
+						}
 						if (isDirLight) {
 							sunNi = candidate;
 							auto& rt = sunNi->GetLightRuntimeData();
@@ -1377,20 +1437,24 @@ namespace Portal::NativeRenderLite
 			std::atomic<std::uint32_t> badWindows{ 0 };
 		} g_health;
 
+		std::uint32_t g_healthPollCounter = 0;
+
 		void ResetClipHealthWindow() noexcept
 		{
 			g_health.cut.store(0, std::memory_order_relaxed);
 			g_health.leftOut.store(0, std::memory_order_relaxed);
 			g_health.whole.store(0, std::memory_order_relaxed);
 			g_health.badWindows.store(0, std::memory_order_relaxed);
+			g_healthPollCounter = 0;
 		}
 
 		void EvaluateClipHealth() noexcept
 		{
-			const auto& cfg = Config::Get();
-			if (!cfg.autoFallbackClipMask || g_health.autoDisabled.load(std::memory_order_relaxed)) {
+			if (!Config::g_fast.autoFallbackClipMask.load(std::memory_order_relaxed) ||
+			    g_health.autoDisabled.load(std::memory_order_relaxed)) {
 				return;
 			}
+			const auto cfg = Config::Get();
 			const std::uint64_t cut = g_health.cut.load(std::memory_order_relaxed);
 			const std::uint64_t leftOut = g_health.leftOut.load(std::memory_order_relaxed);
 			const std::uint64_t whole = g_health.whole.load(std::memory_order_relaxed);
@@ -1416,6 +1480,13 @@ namespace Portal::NativeRenderLite
 			g_health.autoDisabled.store(true, std::memory_order_relaxed);
 			logger::warn("[NativeMask] AUTO-FALLBACK: doorway clip planes look ineffective (whole={} cut={} leftOut={} ratio={:.2f} > {:.2f} over {} consecutive windows); native clip mask disabled for this doorway (equivalent to bNativeClipMask=0)",
 				whole, cut, leftOut, ratio, cfg.clipAutoFallbackRatio, bad);
+		}
+
+		inline void MaybeEvaluateClipHealth() noexcept
+		{
+			if ((++g_healthPollCounter & 63u) == 0u) [[unlikely]] {
+				EvaluateClipHealth();
+			}
 		}
 
 		// F9: RendererShadowState::viewProjMat transforms CAMERA-RELATIVE coordinates (P - posAdjust).
@@ -1610,6 +1681,103 @@ namespace Portal::NativeRenderLite
 			return valid;
 		}
 
+		// R79: Precompute the 5 world planes plus positive & negated clip-space planes once per
+		// (doorGen, posAdjust, viewProjMat) tuple instead of recomputing 20+ 3x3 determinants per draw.
+		using ClipPlane = std::array<float, 4>;
+
+		struct FramePlaneCache
+		{
+			std::uint64_t doorGen = 0;
+			float         eye[3]{};
+			float         matrix[16]{};
+			bool          valid = false;
+			bool          verified = false;
+			bool          clipValid = false;
+			WorldPlane    world[kPlanesPerPiece]{};
+			ClipPlane     clipPos[kPlanesPerPiece]{};
+			ClipPlane     clipNeg[kPlanesPerPiece]{};
+		} g_framePlanes;
+
+		[[nodiscard]] bool EnsureFramePlanes(const DoorwayMaskSpec& a_door, std::uint64_t a_doorGen) noexcept
+		{
+			const float*       m = CurrentViewProjMat();
+			const RE::NiPoint3 eye = CurrentPosAdjust();
+			if (!m) {
+				g_framePlanes.valid = false;
+				g_clipTransform.valid = false;
+				return false;
+			}
+			const float e[3] = { eye.x, eye.y, eye.z };
+			if (g_framePlanes.valid && g_framePlanes.doorGen == a_doorGen &&
+			    !g_resetClipTransform.load(std::memory_order_relaxed) &&
+			    std::memcmp(g_framePlanes.eye, e, sizeof(e)) == 0 &&
+			    std::memcmp(g_framePlanes.matrix, m, sizeof(g_framePlanes.matrix)) == 0) [[likely]] {
+				return g_framePlanes.verified;
+			}
+			g_framePlanes.valid = false;
+			if (!BuildDoorwayPlanes(a_door, eye, g_framePlanes.world)) {
+				return false;
+			}
+			const bool verified = UpdateClipTransform(a_door);
+			g_framePlanes.doorGen = a_doorGen;
+			std::memcpy(g_framePlanes.eye, e, sizeof(e));
+			std::memcpy(g_framePlanes.matrix, m, sizeof(g_framePlanes.matrix));
+			g_framePlanes.verified = verified;
+			g_framePlanes.clipValid = verified;
+			if (verified) {
+				const auto c = TransformPoint(g_clipTransform.convention, g_framePlanes.world[0].insideRef);
+				for (int i = 0; i < kPlanesPerPiece; ++i) {
+					const auto&  wp = g_framePlanes.world[i];
+					const auto   p0 = TransformPoint(g_clipTransform.convention, wp.pts[0]);
+					const auto   p1 = TransformPoint(g_clipTransform.convention, wp.pts[1]);
+					const auto   p2 = TransformPoint(g_clipTransform.convention, wp.pts[2]);
+					const auto   l = PlaneFromClipPoints(p0, p1, p2);
+					const double len2 = l[0] * l[0] + l[1] * l[1] + l[2] * l[2] + l[3] * l[3];
+					if (len2 < 1e-20 || !std::isfinite(len2)) {
+						g_framePlanes.clipValid = false;
+						g_framePlanes.clipPos[i] = { 0.0f, 0.0f, 0.0f, 1.0f };
+						g_framePlanes.clipNeg[i] = { 0.0f, 0.0f, 0.0f, 1.0f };
+						continue;
+					}
+					const double invLen = 1.0 / std::sqrt(len2);
+					const double side = l[0] * c[0] + l[1] * c[1] + l[2] * c[2] + l[3] * c[3];
+					if (!std::isfinite(side) || side == 0.0) {
+						g_framePlanes.clipValid = false;
+					}
+					const double signPos = (side >= 0.0) ? invLen : -invLen;
+					for (int k = 0; k < 4; ++k) {
+						g_framePlanes.clipPos[i][k] = static_cast<float>(signPos * l[k]);
+						g_framePlanes.clipNeg[i][k] = static_cast<float>(-signPos * l[k]);
+					}
+				}
+			}
+			g_framePlanes.valid = true;
+			return verified;
+		}
+
+		inline void SetPieceFromCached(DoorClip::Region& a_region, int a_flipEdge) noexcept
+		{
+			constexpr ClipPlane kKeepAll{ 0.0f, 0.0f, 0.0f, 1.0f };
+			if (a_flipEdge < 0) {
+				a_region.depth = g_framePlanes.clipPos[0];
+				a_region.sides[0] = g_framePlanes.clipPos[1];
+				a_region.sides[1] = g_framePlanes.clipPos[2];
+				a_region.sides[2] = g_framePlanes.clipPos[3];
+				a_region.sides[3] = g_framePlanes.clipPos[4];
+				return;
+			}
+			a_region.depth = (a_flipEdge == 0) ? g_framePlanes.clipNeg[0] : g_framePlanes.clipPos[0];
+			for (int i = 1; i < kPlanesPerPiece; ++i) {
+				if (i < a_flipEdge) {
+					a_region.sides[i - 1] = g_framePlanes.clipPos[i];
+				} else if (i == a_flipEdge) {
+					a_region.sides[i - 1] = g_framePlanes.clipNeg[i];
+				} else {
+					a_region.sides[i - 1] = kKeepAll;
+				}
+			}
+		}
+
 		[[nodiscard]] bool IsPlausibleMainViewport(const D3D11_VIEWPORT& a_vp, UINT a_rtWidth, UINT a_rtHeight) noexcept
 		{
 			if (a_rtWidth == 0 || a_rtHeight == 0 ||
@@ -1639,6 +1807,22 @@ namespace Portal::NativeRenderLite
 			return true;
 		}
 
+		// R79: Cache main-target binding state between OMSetRenderTargets / OMSetRenderTargetsAndUAVs / ClearState
+		// calls so InWorldPass() performs 0 D3D11 COM queries per draw while staying exact for direct OM swaps
+		// (e.g. Open Shaders DynamicCubemaps 512x512).
+		std::atomic<void**> g_primaryContextSlots{ nullptr };
+
+		struct OMTargetCache
+		{
+			ID3D11DeviceContext* ctx = nullptr;
+			bool                 dirty = true;
+			bool                 hasResultFalse = false;
+			bool                 resultFalse = false;
+			bool                 hasResultTrue = false;
+			bool                 resultTrue = false;
+		};
+		thread_local OMTargetCache g_omCache{};
+
 		// Verifies on the D3D11 immediate context that the currently bound render targets actually belong to the
 		// main world buffer rather than an offscreen pass (such as Open Shaders DynamicCubemaps 512x512) that calls
 		// ID3D11DeviceContext::OMSetRenderTargets directly without updating RendererShadowState::depthStencil.
@@ -1663,58 +1847,90 @@ namespace Portal::NativeRenderLite
 				g_cachedMainDSHeight = mainDesc.Height;
 				g_cachedBoundDSV = nullptr;
 				g_cachedDSVMatchesMain = false;
+				g_omCache.dirty = true;
+			}
+
+			void** const hookedSlots = g_primaryContextSlots.load(std::memory_order_acquire);
+			const bool   canCache = hookedSlots != nullptr &&
+			                        hookedSlots == *reinterpret_cast<void* const* const*>(ctx);
+			if (canCache && !g_omCache.dirty && g_omCache.ctx == ctx) [[likely]] {
+				if (!a_requireMainDSV && g_omCache.hasResultFalse) {
+					return g_omCache.resultFalse;
+				}
+				if (a_requireMainDSV && g_omCache.hasResultTrue) {
+					return g_omCache.resultTrue;
+				}
+			}
+			if (g_omCache.dirty || g_omCache.ctx != ctx) {
+				g_omCache.ctx = ctx;
+				g_omCache.dirty = false;
+				g_omCache.hasResultFalse = false;
+				g_omCache.hasResultTrue = false;
 			}
 
 			ID3D11DepthStencilView* boundDSV = nullptr;
 			ctx->OMGetRenderTargets(0, nullptr, &boundDSV);
 			if (boundDSV) {
+				bool match = false;
 				if (boundDSV == g_cachedBoundDSV) {
-					const bool match = g_cachedDSVMatchesMain;
-					boundDSV->Release();
-					return match;
+					match = g_cachedDSVMatchesMain;
+				} else {
+					ID3D11Resource* dsvRes = nullptr;
+					boundDSV->GetResource(&dsvRes);
+					match = (dsvRes != nullptr && dsvRes == mainRes);
+					if (dsvRes) {
+						dsvRes->Release();
+					}
+					g_cachedBoundDSV = boundDSV;
+					g_cachedDSVMatchesMain = match;
 				}
-				ID3D11Resource* dsvRes = nullptr;
-				boundDSV->GetResource(&dsvRes);
-				const bool match = (dsvRes != nullptr && dsvRes == mainRes);
-				if (dsvRes) {
-					dsvRes->Release();
-				}
-				g_cachedBoundDSV = boundDSV;
-				g_cachedDSVMatchesMain = match;
 				boundDSV->Release();
+				if (canCache) {
+					g_omCache.hasResultTrue = true;
+					g_omCache.resultTrue = match;
+					g_omCache.hasResultFalse = true;
+					g_omCache.resultFalse = match;
+				}
 				return match;
 			}
 
+			if (canCache) {
+				g_omCache.hasResultTrue = true;
+				g_omCache.resultTrue = false;
+			}
 			if (a_requireMainDSV || g_cachedMainDSWidth == 0 || g_cachedMainDSHeight == 0) {
 				return false;
 			}
 
 			// Fallback for any DSV-less main-screen transparent/effect sub-pass: require RTV[0] to be a 2D single-slice
 			// non-cubemap render target matching mainDS dimensions.
+			bool rtvOk = false;
 			ID3D11RenderTargetView* boundRTV = nullptr;
 			ctx->OMGetRenderTargets(1, &boundRTV, nullptr);
-			if (!boundRTV) {
-				return false;
+			if (boundRTV) {
+				ID3D11Resource* rtvRes = nullptr;
+				boundRTV->GetResource(&rtvRes);
+				boundRTV->Release();
+				if (rtvRes) {
+					ID3D11Texture2D* rtvTex = nullptr;
+					const HRESULT    hr = rtvRes->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&rtvTex));
+					rtvRes->Release();
+					if (SUCCEEDED(hr) && rtvTex) {
+						D3D11_TEXTURE2D_DESC rtvDesc{};
+						rtvTex->GetDesc(&rtvDesc);
+						rtvTex->Release();
+						rtvOk = rtvDesc.Width == g_cachedMainDSWidth &&
+						        rtvDesc.Height == g_cachedMainDSHeight &&
+						        rtvDesc.ArraySize == 1 &&
+						        (rtvDesc.MiscFlags & D3D11_RESOURCE_MISC_TEXTURECUBE) == 0;
+					}
+				}
 			}
-			ID3D11Resource* rtvRes = nullptr;
-			boundRTV->GetResource(&rtvRes);
-			boundRTV->Release();
-			if (!rtvRes) {
-				return false;
+			if (canCache) {
+				g_omCache.hasResultFalse = true;
+				g_omCache.resultFalse = rtvOk;
 			}
-			ID3D11Texture2D* rtvTex = nullptr;
-			const HRESULT    hr = rtvRes->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&rtvTex));
-			rtvRes->Release();
-			if (FAILED(hr) || !rtvTex) {
-				return false;
-			}
-			D3D11_TEXTURE2D_DESC rtvDesc{};
-			rtvTex->GetDesc(&rtvDesc);
-			rtvTex->Release();
-			return rtvDesc.Width == g_cachedMainDSWidth &&
-			       rtvDesc.Height == g_cachedMainDSHeight &&
-			       rtvDesc.ArraySize == 1 &&
-			       (rtvDesc.MiscFlags & D3D11_RESOURCE_MISC_TEXTURECUBE) == 0;
+			return rtvOk;
 		}
 
 		[[nodiscard]] bool InWorldPass() noexcept
@@ -1743,13 +1959,35 @@ namespace Portal::NativeRenderLite
 			return false;
 		}
 
-		[[nodiscard]] bool IsPlayerShape(const RE::NiAVObject* a_obj) noexcept
+		struct GeoClass
 		{
-			auto* player = RE::PlayerCharacter::GetSingleton();
-			if (!player || !a_obj) {
-				return false;
+			bool isPlayer = false;
+			bool isMerged = false;
+		};
+
+		// R79: Single parent-chain walk classifies both player-3D and merged-cell ownership in one pass.
+		[[nodiscard]] GeoClass ClassifyGeometry(const RE::NiAVObject* a_obj, const RE::NiAVObject* a_mergedRoot) noexcept
+		{
+			if (!a_obj) {
+				return {};
 			}
-			return IsUnderSubtree(a_obj, player->Get3D(false)) || IsUnderSubtree(a_obj, player->Get3D(true));
+			const RE::NiAVObject* p0 = g_renderPlayer3D[0];
+			const RE::NiAVObject* p1 = g_renderPlayer3D[1];
+			if (!g_inRenderWorld) [[unlikely]] {
+				if (auto* player = RE::PlayerCharacter::GetSingleton()) {
+					p0 = player->Get3D(false);
+					p1 = player->Get3D(true);
+				}
+			}
+			for (const RE::NiAVObject* p = a_obj; p; p = p->parent) {
+				if (p == a_mergedRoot) {
+					return { false, true };
+				}
+				if (p == p0 || p == p1) {
+					return { true, false };
+				}
+			}
+			return { false, false };
 		}
 
 		[[nodiscard]] bool IsMergedShape(const RE::NiAVObject* a_obj, const RE::NiAVObject* a_mergedRoot) noexcept
@@ -1844,39 +2082,33 @@ namespace Portal::NativeRenderLite
 
 		thread_local ViewProbe g_viewProbe{};
 
-		void PlanMerged(const RE::BSRenderPass* a_pass, bool distant)
+		void PlanMerged(
+			const RE::BSRenderPass* a_pass,
+			const DoorwayMaskSpec&  a_door,
+			std::uint64_t           a_doorGen,
+			const GeoClass&         a_geoClass,
+			bool                    a_distant)
 		{
-			std::optional<DoorwayMaskSpec> door;
-			{
-				std::scoped_lock lock(g_stateLock);
-				door = g_door;
-			}
-			if (!door || !door->mergedRoot || !InWorldPass()) {
-				return;
-			}
 			auto* geo = a_pass->geometry;
-			if (IsPlayerShape(geo) || DoorGeometry::IsExemptDoorLeaf(geo)) {
+			if (a_geoClass.isPlayer || DoorGeometry::IsExemptDoorLeaf(geo)) {
 				return;
 			}
-
-			const bool mergedSpace = IsMergedShape(geo, door->mergedRoot);
-			WorldPlane planes[kPlanesPerPiece]{};
-			if (!BuildDoorwayPlanes(*door, CurrentPosAdjust(), planes)) {
-				return;
-			}
-			// F9: never clip with a matrix layout we could not verify.
-			if (!UpdateClipTransform(*door)) {
+			const bool mergedSpace = a_geoClass.isMerged;
+			// F9/R79: Ensure per-frame doorway planes & verified clip-space equations are up to date (0 work on hit).
+			if (!EnsureFramePlanes(a_door, a_doorGen)) {
 				return;
 			}
 
 			// These tiles can straddle the near grid. Keep all four original
 			// aperture edges. A fifth plane beyond the opening at the front row
 			// excludes near cells. Require a valid clipped pass even for a whole tile.
-			if (distant) {
-				if (!mergedSpace || !door->distantRoot || geo->parent != door->distantRoot) return;
+			if (a_distant) [[unlikely]] {
+				if (!mergedSpace || !a_door.distantRoot || geo->parent != a_door.distantRoot) return;
+				WorldPlane planes[kPlanesPerPiece];
+				for (int i = 0; i < kPlanesPerPiece; ++i) planes[i] = g_framePlanes.world[i];
 				auto& front = planes[0];
-				const auto& n = door->distantNormal;
-				const auto& p = door->distantPoint;
+				const auto& n = a_door.distantNormal;
+				const auto& p = a_door.distantPoint;
 				const auto offset = p - CurrentPosAdjust();
 				if (!(offset.x * n.x + offset.y * n.y > 1.0f)) return;
 				front.plane = PlaneThrough(p, n);
@@ -1895,13 +2127,15 @@ namespace Portal::NativeRenderLite
 			bool        clear = false;   // wholly outside X
 			bool        within = true;   // wholly inside X
 			for (int i = 0; i < kPlanesPerPiece; ++i) {
-				sides[i] = SideOf(planes[i].plane, bound);
+				sides[i] = SideOf(g_framePlanes.world[i].plane, bound);
 				clear |= (sides[i] == Side::kOutside);
 				within &= (sides[i] == Side::kInside);
 			}
-			if (g_viewProbe.active) g_viewProbe.Observe(*door, bound, mergedSpace, clear, within, sides[0] == Side::kOutside);
+			if (g_viewProbe.active) [[unlikely]] {
+				g_viewProbe.Observe(a_door, bound, mergedSpace, clear, within, sides[0] == Side::kOutside);
+			}
 
-			if (GatePreview::trace.Active()) {
+			if (GatePreview::trace.Active()) [[unlikely]] {
 				using namespace GatePreview;
 				const auto sample = trace.Find(reinterpret_cast<std::uintptr_t>(geo));
 				if (sample) {
@@ -1916,18 +2150,18 @@ namespace Portal::NativeRenderLite
 					g_job.active = g_job.skip = true;
 					++g_stats.passesLeftOut;
 					g_health.leftOut.fetch_add(1, std::memory_order_relaxed);
-					EvaluateClipHealth();
+					MaybeEvaluateClipHealth();
 					return;
 				}
 				if (within) {
 					++g_stats.passesWhole;
-					g_health.whole.fetch_add(1, std::memory_order_relaxed);
-					EvaluateClipHealth();
+					g_health.whole.store(g_health.whole.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+					MaybeEvaluateClipHealth();
 					return;
 				}
 				g_job.active = true;
 				g_job.window.count = 1;
-				SetPiece(g_job.window.regions[0], planes, kPlanesPerPiece);
+				SetPieceFromCached(g_job.window.regions[0], -1);
 				++g_stats.passesCut;
 				return;
 			}
@@ -1940,22 +2174,19 @@ namespace Portal::NativeRenderLite
 				g_job.active = g_job.skip = true;
 				++g_stats.passesLeftOut;
 				g_health.leftOut.fetch_add(1, std::memory_order_relaxed);
-				EvaluateClipHealth();
+				MaybeEvaluateClipHealth();
 				return;
 			}
 			g_job.active = true;
 			// Assign each host fragment to its first failed inequality. A region
 			// includes every prior positive half-space and the current negative one.
 			g_job.window.count = 0;
-			std::array<WorldPlane, kPlanesPerPiece> prefix{};
 			for (int edge = 0; edge != kPlanesPerPiece; ++edge) {
 				const auto classification = sides[edge];
 				if (classification != Side::kInside) {
-					prefix[edge] = planes[edge].Flipped();
-					SetPiece(g_job.window.regions[g_job.window.count++], prefix.data(), edge + 1);
+					SetPieceFromCached(g_job.window.regions[g_job.window.count++], edge);
 				}
 				if (classification == Side::kOutside) break;
-				prefix[edge] = planes[edge];
 			}
 			if (g_job.window.count == 0) {
 				g_job.skip = true;
@@ -2022,6 +2253,7 @@ namespace Portal::NativeRenderLite
 		std::shared_mutex                           g_capturedLock;
 		std::unordered_map<const void*, CapturedVS> g_capturedVS;
 		std::atomic<std::uint64_t>                  g_nextVSGen{ 1 };
+		std::atomic<std::uint64_t>                  g_capturedVersion{ 1 };
 		std::atomic<bool>                           g_captureActive{ true };
 
 		using CreateVertexShader_t = HRESULT(STDMETHODCALLTYPE*)(
@@ -2255,6 +2487,7 @@ namespace Portal::NativeRenderLite
 				std::memcpy(entry.bytecode.data(), a_bytecode, a_len);
 				std::unique_lock lock(g_capturedLock);
 				g_capturedVS.insert_or_assign(*a_outVS, std::move(entry));
+				g_capturedVersion.fetch_add(1, std::memory_order_release);
 			}
 			return hr;
 		}
@@ -2421,6 +2654,7 @@ namespace Portal::NativeRenderLite
 		struct BoundVSCache
 		{
 			std::uint64_t         gen = 0;
+			std::uint64_t         capVer = 0;
 			const void*           bsVs = nullptr;
 			ID3D11GeometryShader* gs = nullptr;
 		};
@@ -2430,6 +2664,14 @@ namespace Portal::NativeRenderLite
 			std::unordered_map<const void*, BoundVSCache>          byBoundVS;
 			std::map<DoorClip::Layout, Microsoft::WRL::ComPtr<ID3D11GeometryShader>> programs;
 			Microsoft::WRL::ComPtr<ID3D11Buffer> apertureBuffer;
+			// R79: 1-slot lock-free fast cache for consecutive draws sharing the same VS, plus last-uploaded CB mirror.
+			const void*           lastCacheKey = nullptr;
+			std::uint64_t         lastCapVer = 0;
+			std::uint64_t         lastCapturedGen = 0;
+			const void*           lastBsVs = nullptr;
+			ID3D11GeometryShader* lastGS = nullptr;
+			bool                  lastUniformsValid = false;
+			DoorClip::Uniforms    lastUniforms{};
 		} g_shaders;
 
 		ID3D11GeometryShader* FindClipProgram(DoorClip::Layout layout)
@@ -2472,7 +2714,23 @@ namespace Portal::NativeRenderLite
 				return nullptr;
 			}
 
-			const void*   cacheKey = bound.ptr ? static_cast<const void*>(bound.ptr) : static_cast<const void*>(a_vs);
+			const void*         cacheKey = bound.ptr ? static_cast<const void*>(bound.ptr) : static_cast<const void*>(a_vs);
+			const std::uint64_t capVer = g_capturedVersion.load(std::memory_order_acquire);
+			if (g_shaders.lastCacheKey == cacheKey && g_shaders.lastCapVer == capVer &&
+			    (g_shaders.lastCapturedGen != 0 || g_shaders.lastBsVs == a_vs)) [[likely]] {
+				return g_shaders.lastGS;
+			}
+			if (const auto it = g_shaders.byBoundVS.find(cacheKey); it != g_shaders.byBoundVS.end()) {
+				if (it->second.capVer == capVer && (it->second.gen != 0 || it->second.bsVs == a_vs)) {
+					g_shaders.lastCacheKey = cacheKey;
+					g_shaders.lastCapVer = capVer;
+					g_shaders.lastCapturedGen = it->second.gen;
+					g_shaders.lastBsVs = it->second.bsVs;
+					g_shaders.lastGS = it->second.gs;
+					return it->second.gs;
+				}
+			}
+
 			std::uint64_t capturedGen = 0;
 			if (bound.ptr) {
 				std::shared_lock lock(g_capturedLock);
@@ -2483,6 +2741,12 @@ namespace Portal::NativeRenderLite
 
 			if (const auto it = g_shaders.byBoundVS.find(cacheKey); it != g_shaders.byBoundVS.end()) {
 				if (it->second.gen == capturedGen && (capturedGen != 0 || it->second.bsVs == a_vs)) {
+					it->second.capVer = capVer;
+					g_shaders.lastCacheKey = cacheKey;
+					g_shaders.lastCapVer = capVer;
+					g_shaders.lastCapturedGen = capturedGen;
+					g_shaders.lastBsVs = it->second.bsVs;
+					g_shaders.lastGS = it->second.gs;
 					return it->second.gs;
 				}
 			}
@@ -2557,7 +2821,12 @@ namespace Portal::NativeRenderLite
 			}
 
 			auto* gs = outs ? FindClipProgram(std::move(*outs)) : nullptr;
-			g_shaders.byBoundVS.insert_or_assign(cacheKey, BoundVSCache{ capturedGen, a_vs, gs });
+			g_shaders.byBoundVS.insert_or_assign(cacheKey, BoundVSCache{ capturedGen, capVer, a_vs, gs });
+			g_shaders.lastCacheKey = cacheKey;
+			g_shaders.lastCapVer = capVer;
+			g_shaders.lastCapturedGen = capturedGen;
+			g_shaders.lastBsVs = a_vs;
+			g_shaders.lastGS = gs;
 			return gs;
 		}
 
@@ -2569,7 +2838,9 @@ namespace Portal::NativeRenderLite
 			-> Result (STDMETHODCALLTYPE *)(ID3D11DeviceContext*, Params...);
 
 		constexpr std::size_t kDrawIndexed = 12, kDraw = 13, kMap = 14, kUnmap = 15,
-		                      kDrawIndexedInstanced = 20, kDrawInstanced = 21, kUpdateSubresource = 48;
+		                      kDrawIndexedInstanced = 20, kDrawInstanced = 21,
+		                      kOMSetRenderTargets = 33, kOMSetRenderTargetsAndUAVs = 34,
+		                      kUpdateSubresource = 48, kClearState = 110;
 
 		struct ContextTable
 		{
@@ -2580,7 +2851,10 @@ namespace Portal::NativeRenderLite
 			decltype(ContextProc(&ID3D11DeviceContext::DrawInstanced)) drawInstanced = nullptr;
 			decltype(ContextProc(&ID3D11DeviceContext::Map)) map = nullptr;
 			decltype(ContextProc(&ID3D11DeviceContext::Unmap)) unmap = nullptr;
+			decltype(ContextProc(&ID3D11DeviceContext::OMSetRenderTargets)) omSetRenderTargets = nullptr;
+			decltype(ContextProc(&ID3D11DeviceContext::OMSetRenderTargetsAndUnorderedAccessViews)) omSetRenderTargetsAndUAVs = nullptr;
 			decltype(ContextProc(&ID3D11DeviceContext::UpdateSubresource)) updateSubresource = nullptr;
+			decltype(ContextProc(&ID3D11DeviceContext::ClearState)) clearState = nullptr;
 		};
 		std::mutex                        g_tablesLock;
 		std::deque<ContextTable>          g_tables;
@@ -2689,76 +2963,126 @@ namespace Portal::NativeRenderLite
 			return nullptr;
 		}
 
-		ContextTable OriginalsSlow(ID3D11DeviceContext* a_ctx)
+		const ContextTable* OriginalsSlowPtr(ID3D11DeviceContext* a_ctx) noexcept
 		{
 			std::scoped_lock lock(g_tablesLock);
 			if (const auto* t = TableOfLocked(a_ctx)) {
-				return *t;
+				return t;
 			}
-			return g_tables.empty() ? ContextTable{} : g_tables.front();
+			return g_tables.empty() ? nullptr : &g_tables.front();
 		}
 
-		ContextTable Originals(ID3D11DeviceContext* a_ctx)
+		// R79: Zero-copy pointer lookup into pointer-stable std::deque<ContextTable>.
+		[[nodiscard]] inline const ContextTable* OriginalsPtr(ID3D11DeviceContext* a_ctx) noexcept
 		{
-			if (a_ctx) {
-				if (const auto* primary = g_primaryTable.load(std::memory_order_acquire)) {
-					if (primary->slots == *reinterpret_cast<void* const* const*>(a_ctx)) {
-						return *primary;
+			if (a_ctx) [[likely]] {
+				if (const auto* primary = g_primaryTable.load(std::memory_order_acquire)) [[likely]] {
+					if (primary->slots == *reinterpret_cast<void* const* const*>(a_ctx)) [[likely]] {
+						return primary;
 					}
 				}
 			}
-			return OriginalsSlow(a_ctx);
+			return OriginalsSlowPtr(a_ctx);
 		}
 
 		void STDMETHODCALLTYPE DrawIndexedHook(ID3D11DeviceContext* a_ctx, UINT a_cnt, UINT a_start, INT a_base)
 		{
-			const auto orig = Originals(a_ctx).drawIndexed;
-			if (!g_dropDraws && orig) {
-				if (g_viewProbe.active) g_viewProbe.pass.Issue(g_viewProbe.total);
-				if (g_previewDraw) {
+			if (g_dropDraws) [[unlikely]] {
+				return;
+			}
+			const auto* tbl = OriginalsPtr(a_ctx);
+			if (tbl && tbl->drawIndexed) [[likely]] {
+				if (g_viewProbe.active) [[unlikely]] g_viewProbe.pass.Issue(g_viewProbe.total);
+				if (g_previewDraw) [[unlikely]] {
 					GatePreview::trace.Mark(g_previewDraw, GatePreview::Issued);
 					InteriorActors::frames.Mark(g_previewDraw, GatePreview::Issued);
 				}
-				orig(a_ctx, a_cnt, a_start, a_base);
+				tbl->drawIndexed(a_ctx, a_cnt, a_start, a_base);
 			}
 		}
 
 		void STDMETHODCALLTYPE DrawHook(ID3D11DeviceContext* a_ctx, UINT a_cnt, UINT a_start)
 		{
-			const auto orig = Originals(a_ctx).draw;
-			if (!g_dropDraws && orig) {
-				if (g_viewProbe.active) g_viewProbe.pass.Issue(g_viewProbe.total);
-				if (g_previewDraw) {
+			if (g_dropDraws) [[unlikely]] {
+				return;
+			}
+			const auto* tbl = OriginalsPtr(a_ctx);
+			if (tbl && tbl->draw) [[likely]] {
+				if (g_viewProbe.active) [[unlikely]] g_viewProbe.pass.Issue(g_viewProbe.total);
+				if (g_previewDraw) [[unlikely]] {
 					GatePreview::trace.Mark(g_previewDraw, GatePreview::Issued);
 					InteriorActors::frames.Mark(g_previewDraw, GatePreview::Issued);
 				}
-				orig(a_ctx, a_cnt, a_start);
+				tbl->draw(a_ctx, a_cnt, a_start);
 			}
 		}
 
 		void STDMETHODCALLTYPE DrawIndexedInstancedHook(ID3D11DeviceContext* a_ctx, UINT a_cnt, UINT a_inst, UINT a_start, INT a_base, UINT a_si)
 		{
-			const auto orig = Originals(a_ctx).drawIndexedInstanced;
-			if (!g_dropDraws && orig) {
-				if (g_viewProbe.active) g_viewProbe.pass.Issue(g_viewProbe.total);
-				if (g_previewDraw) {
+			if (g_dropDraws) [[unlikely]] {
+				return;
+			}
+			const auto* tbl = OriginalsPtr(a_ctx);
+			if (tbl && tbl->drawIndexedInstanced) [[likely]] {
+				if (g_viewProbe.active) [[unlikely]] g_viewProbe.pass.Issue(g_viewProbe.total);
+				if (g_previewDraw) [[unlikely]] {
 					GatePreview::trace.Mark(g_previewDraw, GatePreview::Issued);
 					InteriorActors::frames.Mark(g_previewDraw, GatePreview::Issued);
 				}
-				orig(a_ctx, a_cnt, a_inst, a_start, a_base, a_si);
+				tbl->drawIndexedInstanced(a_ctx, a_cnt, a_inst, a_start, a_base, a_si);
 			}
 		}
 
 		void STDMETHODCALLTYPE DrawInstancedHook(ID3D11DeviceContext* a_ctx, UINT a_cnt, UINT a_inst, UINT a_start, UINT a_si)
 		{
-			const auto orig = Originals(a_ctx).drawInstanced;
-			if (!g_dropDraws && orig) {
-				if (g_viewProbe.active) g_viewProbe.pass.Issue(g_viewProbe.total);
-				if (g_previewDraw) {
+			if (g_dropDraws) [[unlikely]] {
+				return;
+			}
+			const auto* tbl = OriginalsPtr(a_ctx);
+			if (tbl && tbl->drawInstanced) [[likely]] {
+				if (g_viewProbe.active) [[unlikely]] g_viewProbe.pass.Issue(g_viewProbe.total);
+				if (g_previewDraw) [[unlikely]] {
 					GatePreview::trace.Mark(g_previewDraw, GatePreview::Issued);
 					InteriorActors::frames.Mark(g_previewDraw, GatePreview::Issued);
 				}
-				orig(a_ctx, a_cnt, a_inst, a_start, a_si);
+				tbl->drawInstanced(a_ctx, a_cnt, a_inst, a_start, a_si);
+			}
+		}
+
+		void STDMETHODCALLTYPE OMSetRenderTargetsHook(
+			ID3D11DeviceContext*          a_ctx,
+			UINT                          a_numViews,
+			ID3D11RenderTargetView* const* a_rtvs,
+			ID3D11DepthStencilView*       a_dsv)
+		{
+			g_omCache.dirty = true;
+			if (const auto* tbl = OriginalsPtr(a_ctx); tbl && tbl->omSetRenderTargets) [[likely]] {
+				tbl->omSetRenderTargets(a_ctx, a_numViews, a_rtvs, a_dsv);
+			}
+		}
+
+		void STDMETHODCALLTYPE OMSetRenderTargetsAndUAVsHook(
+			ID3D11DeviceContext*             a_ctx,
+			UINT                             a_numRTVs,
+			ID3D11RenderTargetView* const*   a_rtvs,
+			ID3D11DepthStencilView*          a_dsv,
+			UINT                             a_uavStartSlot,
+			UINT                             a_numUAVs,
+			ID3D11UnorderedAccessView* const* a_uavs,
+			const UINT*                      a_uavInitialCounts)
+		{
+			g_omCache.dirty = true;
+			if (const auto* tbl = OriginalsPtr(a_ctx); tbl && tbl->omSetRenderTargetsAndUAVs) [[likely]] {
+				tbl->omSetRenderTargetsAndUAVs(a_ctx, a_numRTVs, a_rtvs, a_dsv,
+					a_uavStartSlot, a_numUAVs, a_uavs, a_uavInitialCounts);
+			}
+		}
+
+		void STDMETHODCALLTYPE ClearStateHook(ID3D11DeviceContext* a_ctx)
+		{
+			g_omCache.dirty = true;
+			if (const auto* tbl = OriginalsPtr(a_ctx); tbl && tbl->clearState) [[likely]] {
+				tbl->clearState(a_ctx);
 			}
 		}
 
@@ -2770,7 +3094,8 @@ namespace Portal::NativeRenderLite
 			UINT                      a_mapFlags,
 			D3D11_MAPPED_SUBRESOURCE* a_mapped)
 		{
-			const auto orig = Originals(a_ctx).map;
+			const auto* tbl = OriginalsPtr(a_ctx);
+			const auto  orig = tbl ? tbl->map : nullptr;
 			if (!orig) {
 				return E_FAIL;
 			}
@@ -2778,15 +3103,15 @@ namespace Portal::NativeRenderLite
 			if (SUCCEEDED(hr) && a_sub == 0 && a_mapped && a_mapped->pData &&
 			    (a_mapType == D3D11_MAP_WRITE_DISCARD || a_mapType == D3D11_MAP_WRITE ||
 			     a_mapType == D3D11_MAP_WRITE_NO_OVERWRITE)) {
-				if (a_res == g_csSharedDataCB.load(std::memory_order_relaxed)) {
+				if (a_res == g_csSharedDataCB.load(std::memory_order_relaxed)) [[unlikely]] {
 					std::scoped_lock lock(g_csSharedDataLock);
 					g_mappedSharedDataCtx = a_ctx;
 					g_mappedSharedDataPtr = a_mapped->pData;
-				} else if (a_res == g_csFeatureDataCB.load(std::memory_order_relaxed)) {
+				} else if (a_res == g_csFeatureDataCB.load(std::memory_order_relaxed)) [[unlikely]] {
 					std::scoped_lock lock(g_csFeatureDataLock);
 					g_mappedFeatureDataCtx = a_ctx;
 					g_mappedFeatureDataPtr = a_mapped->pData;
-				} else if (a_res == g_csPerShaderCB.load(std::memory_order_relaxed)) {
+				} else if (a_res == g_csPerShaderCB.load(std::memory_order_relaxed)) [[unlikely]] {
 					std::scoped_lock lock(g_csPerShaderLock);
 					g_mappedPerShaderCtx = a_ctx;
 					g_mappedPerShaderPtr = a_mapped->pData;
@@ -2797,9 +3122,10 @@ namespace Portal::NativeRenderLite
 
 		void STDMETHODCALLTYPE UnmapHook(ID3D11DeviceContext* a_ctx, ID3D11Resource* a_res, UINT a_sub)
 		{
-			const auto orig = Originals(a_ctx).unmap;
+			const auto* tbl = OriginalsPtr(a_ctx);
+			const auto  orig = tbl ? tbl->unmap : nullptr;
 			if (a_sub == 0) {
-				if (a_res == g_csSharedDataCB.load(std::memory_order_relaxed)) {
+				if (a_res == g_csSharedDataCB.load(std::memory_order_relaxed)) [[unlikely]] {
 					const UINT sz = g_csSharedDataSize.load(std::memory_order_relaxed);
 					if (sz >= 0x290u && sz <= 65536u) {
 						std::scoped_lock lock(g_csSharedDataLock);
@@ -2812,7 +3138,7 @@ namespace Portal::NativeRenderLite
 							g_mappedSharedDataCtx = nullptr;
 						}
 					}
-				} else if (a_res == g_csFeatureDataCB.load(std::memory_order_relaxed)) {
+				} else if (a_res == g_csFeatureDataCB.load(std::memory_order_relaxed)) [[unlikely]] {
 					const UINT sz = g_csFeatureDataSize.load(std::memory_order_relaxed);
 					if (sz >= kCSFeatureDataMinSize && sz <= 65536u) {
 						std::scoped_lock lock(g_csFeatureDataLock);
@@ -2825,7 +3151,7 @@ namespace Portal::NativeRenderLite
 							g_mappedFeatureDataCtx = nullptr;
 						}
 					}
-				} else if (a_res == g_csPerShaderCB.load(std::memory_order_relaxed)) {
+				} else if (a_res == g_csPerShaderCB.load(std::memory_order_relaxed)) [[unlikely]] {
 					const UINT sz = g_csPerShaderSize.load(std::memory_order_relaxed);
 					if (sz >= kCSPerShaderMinSize && sz <= kCSPerShaderMaxSize) {
 						std::scoped_lock lock(g_csPerShaderLock);
@@ -2839,7 +3165,7 @@ namespace Portal::NativeRenderLite
 					}
 				}
 			}
-			if (orig) {
+			if (orig) [[likely]] {
 				orig(a_ctx, a_res, a_sub);
 			}
 		}
@@ -2854,7 +3180,7 @@ namespace Portal::NativeRenderLite
 			UINT                 a_srcDepthPitch)
 		{
 			if (a_sub == 0 && !a_dstBox && a_srcData) {
-				if (a_dst == g_csSharedDataCB.load(std::memory_order_relaxed)) {
+				if (a_dst == g_csSharedDataCB.load(std::memory_order_relaxed)) [[unlikely]] {
 					const UINT sz = g_csSharedDataSize.load(std::memory_order_relaxed);
 					if (sz >= 0x290u && sz <= 65536u) {
 						std::scoped_lock lock(g_csSharedDataLock);
@@ -2863,7 +3189,7 @@ namespace Portal::NativeRenderLite
 						g_csSharedDataHasCpu.store(true, std::memory_order_release);
 						g_csSharedDataGen.fetch_add(1, std::memory_order_release);
 					}
-				} else if (a_dst == g_csFeatureDataCB.load(std::memory_order_relaxed)) {
+				} else if (a_dst == g_csFeatureDataCB.load(std::memory_order_relaxed)) [[unlikely]] {
 					const UINT sz = g_csFeatureDataSize.load(std::memory_order_relaxed);
 					if (sz >= kCSFeatureDataMinSize && sz <= 65536u) {
 						std::scoped_lock lock(g_csFeatureDataLock);
@@ -2872,7 +3198,7 @@ namespace Portal::NativeRenderLite
 						g_csFeatureDataHasCpu.store(true, std::memory_order_release);
 						g_csFeatureDataGen.fetch_add(1, std::memory_order_release);
 					}
-				} else if (a_dst == g_csPerShaderCB.load(std::memory_order_relaxed)) {
+				} else if (a_dst == g_csPerShaderCB.load(std::memory_order_relaxed)) [[unlikely]] {
 					const UINT sz = g_csPerShaderSize.load(std::memory_order_relaxed);
 					if (sz >= kCSPerShaderMinSize && sz <= kCSPerShaderMaxSize) {
 						std::scoped_lock lock(g_csPerShaderLock);
@@ -2882,8 +3208,8 @@ namespace Portal::NativeRenderLite
 					}
 				}
 			}
-			if (const auto orig = Originals(a_ctx).updateSubresource) {
-				orig(a_ctx, a_dst, a_sub, a_dstBox, a_srcData, a_srcRowPitch, a_srcDepthPitch);
+			if (const auto* tbl = OriginalsPtr(a_ctx); tbl && tbl->updateSubresource) [[likely]] {
+				tbl->updateSubresource(a_ctx, a_dst, a_sub, a_dstBox, a_srcData, a_srcRowPitch, a_srcDepthPitch);
 			}
 		}
 
@@ -2891,6 +3217,12 @@ namespace Portal::NativeRenderLite
 		{
 			if (!a_ctx) {
 				return;
+			}
+			// R79: Lock-free fast-path for already-hooked primary context (avoids 444k+ mutex locks).
+			if (const auto* primary = g_primaryTable.load(std::memory_order_acquire)) [[likely]] {
+				if (primary->slots == *reinterpret_cast<void* const* const*>(a_ctx)) [[likely]] {
+					return;
+				}
 			}
 			std::scoped_lock lock(g_tablesLock);
 			auto**           slots = *reinterpret_cast<void***>(a_ctx);
@@ -2913,10 +3245,17 @@ namespace Portal::NativeRenderLite
 			replace(&ContextTable::drawInstanced, kDrawInstanced, &DrawInstancedHook);
 			replace(&ContextTable::map, kMap, &MapHook);
 			replace(&ContextTable::unmap, kUnmap, &UnmapHook);
+			replace(&ContextTable::omSetRenderTargets, kOMSetRenderTargets, &OMSetRenderTargetsHook);
+			replace(&ContextTable::omSetRenderTargetsAndUAVs, kOMSetRenderTargetsAndUAVs, &OMSetRenderTargetsAndUAVsHook);
 			replace(&ContextTable::updateSubresource, kUpdateSubresource, &UpdateSubresourceHook);
+			replace(&ContextTable::clearState, kClearState, &ClearStateHook);
 			// Publish g_tables[0] only after all slots and originals are populated.
 			const ContextTable* expected = nullptr;
-			g_primaryTable.compare_exchange_strong(expected, &t, std::memory_order_release, std::memory_order_relaxed);
+			if (g_primaryTable.compare_exchange_strong(expected, &t, std::memory_order_release, std::memory_order_relaxed)) {
+				if (t.omSetRenderTargets && t.omSetRenderTargetsAndUAVs && t.clearState) {
+					g_primaryContextSlots.store(slots, std::memory_order_release);
+				}
+			}
 		}
 
 		void ObserveCSBuffersOnContext(ID3D11DeviceContext* a_ctx) noexcept;
@@ -3057,16 +3396,16 @@ namespace Portal::NativeRenderLite
 			}
 
 			D3D11_MAPPED_SUBRESOURCE mapped{};
-			const auto               orig = Originals(a_ctx);
-			const HRESULT            hr = orig.map
-			                                  ? orig.map(a_ctx, g_extSharedDataCB, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)
+			const auto*              orig = OriginalsPtr(a_ctx);
+			const HRESULT            hr = (orig && orig->map)
+			                                  ? orig->map(a_ctx, g_extSharedDataCB, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)
 			                                  : a_ctx->Map(g_extSharedDataCB, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped);
 			if (FAILED(hr) || !mapped.pData) {
 				return nullptr;
 			}
 			std::memcpy(mapped.pData, local.data(), neededSize);
-			if (orig.unmap) {
-				orig.unmap(a_ctx, g_extSharedDataCB, 0);
+			if (orig && orig->unmap) {
+				orig->unmap(a_ctx, g_extSharedDataCB, 0);
 			} else {
 				a_ctx->Unmap(g_extSharedDataCB, 0);
 			}
@@ -3187,9 +3526,9 @@ namespace Portal::NativeRenderLite
 					g_b6StagingSrc = nullptr;
 				} else {
 					D3D11_MAPPED_SUBRESOURCE mapped{};
-					const auto               orig = Originals(a_ctx);
-					const HRESULT            hr = orig.map
-					                                  ? orig.map(a_ctx, g_b6StagingBuf, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped)
+					const auto*              orig = OriginalsPtr(a_ctx);
+					const HRESULT            hr = (orig && orig->map)
+					                                  ? orig->map(a_ctx, g_b6StagingBuf, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped)
 					                                  : a_ctx->Map(g_b6StagingBuf, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped);
 					if (hr == DXGI_ERROR_WAS_STILL_DRAWING) {
 						return;  // Zero stall: try again next frame.
@@ -3206,8 +3545,8 @@ namespace Portal::NativeRenderLite
 								g_csFeatureDataGen.fetch_add(1, std::memory_order_release);
 							}
 						}
-						if (orig.unmap) {
-							orig.unmap(a_ctx, g_b6StagingBuf, 0);
+						if (orig && orig->unmap) {
+							orig->unmap(a_ctx, g_b6StagingBuf, 0);
 						} else {
 							a_ctx->Unmap(g_b6StagingBuf, 0);
 						}
@@ -3621,16 +3960,16 @@ namespace Portal::NativeRenderLite
 			}
 
 			D3D11_MAPPED_SUBRESOURCE mapped{};
-			const auto               orig = Originals(a_ctx);
-			const HRESULT            hr = orig.map
-			                                  ? orig.map(a_ctx, g_extFeatureDataCB, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)
+			const auto*              orig = OriginalsPtr(a_ctx);
+			const HRESULT            hr = (orig && orig->map)
+			                                  ? orig->map(a_ctx, g_extFeatureDataCB, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)
 			                                  : a_ctx->Map(g_extFeatureDataCB, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped);
 			if (FAILED(hr) || !mapped.pData) {
 				return nullptr;
 			}
 			std::memcpy(mapped.pData, local.data(), neededSize);
-			if (orig.unmap) {
-				orig.unmap(a_ctx, g_extFeatureDataCB, 0);
+			if (orig && orig->unmap) {
+				orig->unmap(a_ctx, g_extFeatureDataCB, 0);
 			} else {
 				a_ctx->Unmap(g_extFeatureDataCB, 0);
 			}
@@ -3661,6 +4000,7 @@ namespace Portal::NativeRenderLite
 
 		struct BoundState
 		{
+			bool                      anyBound = false;
 			bool                      cut = false;
 			ID3D11GeometryShader*     prevGS = nullptr;
 			ID3D11Buffer*             prevCB = nullptr;
@@ -3698,11 +4038,16 @@ namespace Portal::NativeRenderLite
 
 		void UnbindPass()
 		{
-			g_previewDraw = {};
-			if (g_viewProbe.active) g_viewProbe.pass = {};
-			g_dropDraws = false;
+			if (g_previewDraw) [[unlikely]] g_previewDraw = {};
+			if (g_viewProbe.active) [[unlikely]] g_viewProbe.pass = {};
+			if (g_dropDraws) [[unlikely]] g_dropDraws = false;
+			if (!g_bound.anyBound) [[likely]] {
+				return;
+			}
+			g_bound.anyBound = false;
+			auto* ctx = DrawingContext();
 			if (std::exchange(g_bound.cut, false)) {
-				if (auto* ctx = DrawingContext()) {
+				if (ctx) {
 					ctx->GSSetShader(g_bound.prevGS, nullptr, 0);
 					ctx->GSSetConstantBuffers(0, 1, &g_bound.prevCB);
 				}
@@ -3716,7 +4061,7 @@ namespace Portal::NativeRenderLite
 				}
 			}
 			if (std::exchange(g_bound.swappedPSCB4, false)) {
-				if (auto* ctx = DrawingContext()) {
+				if (ctx) {
 					ctx->PSSetConstantBuffers(4, 1, &g_bound.prevPSCB4);
 				}
 				if (g_bound.prevPSCB4) {
@@ -3725,7 +4070,7 @@ namespace Portal::NativeRenderLite
 				}
 			}
 			if (std::exchange(g_bound.swappedPSCB5, false)) {
-				if (auto* ctx = DrawingContext()) {
+				if (ctx) {
 					ctx->PSSetConstantBuffers(5, 1, &g_bound.prevPSCB5);
 				}
 				if (g_bound.prevPSCB5) {
@@ -3734,7 +4079,7 @@ namespace Portal::NativeRenderLite
 				}
 			}
 			if (std::exchange(g_bound.swappedVSCB5, false)) {
-				if (auto* ctx = DrawingContext()) {
+				if (ctx) {
 					ctx->VSSetConstantBuffers(5, 1, &g_bound.prevVSCB5);
 				}
 				if (g_bound.prevVSCB5) {
@@ -3743,7 +4088,7 @@ namespace Portal::NativeRenderLite
 				}
 			}
 			if (std::exchange(g_bound.swappedPSCB6, false)) {
-				if (auto* ctx = DrawingContext()) {
+				if (ctx) {
 					ctx->PSSetConstantBuffers(6, 1, &g_bound.prevPSCB6);
 				}
 				if (g_bound.prevPSCB6) {
@@ -3752,7 +4097,7 @@ namespace Portal::NativeRenderLite
 				}
 			}
 			if (std::exchange(g_bound.swappedVSCB6, false)) {
-				if (auto* ctx = DrawingContext()) {
+				if (ctx) {
 					ctx->VSSetConstantBuffers(6, 1, &g_bound.prevVSCB6);
 				}
 				if (g_bound.prevVSCB6) {
@@ -3761,7 +4106,7 @@ namespace Portal::NativeRenderLite
 				}
 			}
 			if (std::exchange(g_bound.swappedPSCB7, false)) {
-				if (auto* ctx = DrawingContext()) {
+				if (ctx) {
 					ctx->PSSetConstantBuffers(7, 1, &g_bound.prevPSCB7);
 				}
 				if (g_bound.prevPSCB7) {
@@ -3770,7 +4115,7 @@ namespace Portal::NativeRenderLite
 				}
 			}
 			if (std::exchange(g_bound.swappedVSCB7, false)) {
-				if (auto* ctx = DrawingContext()) {
+				if (ctx) {
 					ctx->VSSetConstantBuffers(7, 1, &g_bound.prevVSCB7);
 				}
 				if (g_bound.prevVSCB7) {
@@ -3779,7 +4124,7 @@ namespace Portal::NativeRenderLite
 				}
 			}
 			if (std::exchange(g_bound.swappedIBLSRVs, false)) {
-				if (auto* ctx = DrawingContext()) {
+				if (ctx) {
 					ctx->PSSetShaderResources(76, 2, g_bound.prevIBLSRVs);
 				}
 				for (auto*& srv : g_bound.prevIBLSRVs) {
@@ -3790,7 +4135,7 @@ namespace Portal::NativeRenderLite
 				}
 			}
 			if (std::exchange(g_bound.swappedSnowSRVs, false)) {
-				if (auto* ctx = DrawingContext()) {
+				if (ctx) {
 					ctx->PSSetShaderResources(38, 7, g_bound.prevSnowSRVs);
 				}
 				for (auto*& srv : g_bound.prevSnowSRVs) {
@@ -3823,6 +4168,7 @@ namespace Portal::NativeRenderLite
 				a_ctx->PSGetConstantBuffers(5, 1, &g_bound.prevPSCB5);
 				a_ctx->PSSetConstantBuffers(5, 1, &extB5);
 				g_bound.swappedPSCB5 = true;
+				g_bound.anyBound = true;
 				++g_stats.csSharedSwaps;
 				if (a_wantVSB5) {
 					if (g_bound.prevVSCB5) {
@@ -3832,6 +4178,7 @@ namespace Portal::NativeRenderLite
 					a_ctx->VSGetConstantBuffers(5, 1, &g_bound.prevVSCB5);
 					a_ctx->VSSetConstantBuffers(5, 1, &extB5);
 					g_bound.swappedVSCB5 = true;
+					g_bound.anyBound = true;
 				}
 			}
 			if (auto* extB6 = PrepareExtFeatureDataCB(a_ctx, a_door)) {
@@ -3842,6 +4189,7 @@ namespace Portal::NativeRenderLite
 				a_ctx->PSGetConstantBuffers(6, 1, &g_bound.prevPSCB6);
 				a_ctx->PSSetConstantBuffers(6, 1, &extB6);
 				g_bound.swappedPSCB6 = true;
+				g_bound.anyBound = true;
 				++g_stats.csFeatureSwaps;
 				if (a_wantVSB6) {
 					if (g_bound.prevVSCB6) {
@@ -3851,6 +4199,7 @@ namespace Portal::NativeRenderLite
 					a_ctx->VSGetConstantBuffers(6, 1, &g_bound.prevVSCB6);
 					a_ctx->VSSetConstantBuffers(6, 1, &extB6);
 					g_bound.swappedVSCB6 = true;
+					g_bound.anyBound = true;
 				}
 			}
 			if (a_clearB7) {
@@ -3862,6 +4211,7 @@ namespace Portal::NativeRenderLite
 				a_ctx->PSGetConstantBuffers(7, 1, &g_bound.prevPSCB7);
 				a_ctx->PSSetConstantBuffers(7, 1, &nullCB);
 				g_bound.swappedPSCB7 = true;
+				g_bound.anyBound = true;
 				if (g_bound.prevVSCB7) {
 					g_bound.prevVSCB7->Release();
 					g_bound.prevVSCB7 = nullptr;
@@ -3869,6 +4219,7 @@ namespace Portal::NativeRenderLite
 				a_ctx->VSGetConstantBuffers(7, 1, &g_bound.prevVSCB7);
 				a_ctx->VSSetConstantBuffers(7, 1, &nullCB);
 				g_bound.swappedVSCB7 = true;
+				g_bound.anyBound = true;
 			}
 			if (g_bound.swappedPSCB6) {
 
@@ -3883,6 +4234,7 @@ namespace Portal::NativeRenderLite
 					ID3D11ShaderResourceView* extIBL[2] = { g_outdoorEnvIBLSRV, g_outdoorSkyIBLSRV };
 					a_ctx->PSSetShaderResources(76, 2, extIBL);
 					g_bound.swappedIBLSRVs = true;
+					g_bound.anyBound = true;
 					++g_stats.csIBLSwaps;
 				}
 				if (a_wantSnow && g_extFeatureHasSnow && g_outdoorSnowSRVsValid && g_outdoorSnowSRVs[0] && g_outdoorSnowSRVs[6]) {
@@ -3895,6 +4247,7 @@ namespace Portal::NativeRenderLite
 					a_ctx->PSGetShaderResources(38, 7, g_bound.prevSnowSRVs);
 					a_ctx->PSSetShaderResources(38, 7, g_outdoorSnowSRVs);
 					g_bound.swappedSnowSRVs = true;
+					g_bound.anyBound = true;
 					++g_stats.csSnowSwaps;
 
 					// Adversarial rescue (BSLightingShader only — RunGrass.hlsl never tests SnowInactive):
@@ -3940,14 +4293,14 @@ namespace Portal::NativeRenderLite
 									bool swapped = false;
 									if (g_extPerShaderCB) {
 										D3D11_MAPPED_SUBRESOURCE mapped{};
-										const auto               orig = Originals(a_ctx);
-										const HRESULT            hr = orig.map
-										                                  ? orig.map(a_ctx, g_extPerShaderCB, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)
+										const auto*              orig = OriginalsPtr(a_ctx);
+										const HRESULT            hr = (orig && orig->map)
+										                                  ? orig->map(a_ctx, g_extPerShaderCB, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)
 										                                  : a_ctx->Map(g_extPerShaderCB, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped);
 										if (SUCCEEDED(hr) && mapped.pData) {
 											std::memcpy(mapped.pData, b4Local.data(), neededB4Size);
-											if (orig.unmap) {
-												orig.unmap(a_ctx, g_extPerShaderCB, 0);
+											if (orig && orig->unmap) {
+												orig->unmap(a_ctx, g_extPerShaderCB, 0);
 											} else {
 												a_ctx->Unmap(g_extPerShaderCB, 0);
 											}
@@ -3958,6 +4311,7 @@ namespace Portal::NativeRenderLite
 											g_bound.prevPSCB4 = curB4;  // transfer ref from PSGetConstantBuffers
 											a_ctx->PSSetConstantBuffers(4, 1, &g_extPerShaderCB);
 											g_bound.swappedPSCB4 = true;
+											g_bound.anyBound = true;
 											++g_stats.csSnowFlagRescues;
 											swapped = true;
 										}
@@ -3977,42 +4331,69 @@ namespace Portal::NativeRenderLite
 
 		void BindPass(const RE::BSRenderPass* a_pass, const char* a_shaderTypeName)
 		{
-			if (g_bound.cut || g_dropDraws) {
+			if (g_bound.anyBound || g_dropDraws) [[unlikely]] {
 				UnbindPass();
 			}
 			if (!g_job.active) {
+				return;
+			}
+			// R77 Layer 3: When PlanMerged already proved the draw has zero visible area (g_job.skip),
+			// drop the draw directly via DrawIndexedHook instead of uploading a count=0 CB, binding a GS,
+			// swapping CS exterior resources, and executing vertex+geometry shaders for 0 triangles.
+			if (g_job.skip) {
+				g_dropDraws = true;
+				EnsureContextHooks(DrawingContext());
+				++g_stats.drawsDropped;
+				++g_stats.skipDrawsDropped;
 				return;
 			}
 			auto*       ctx = DrawingContext();
 			const bool  hasTri = HasTriangles(a_pass->geometry);
 			const auto* curVS = CurrentVertexShader();
 			auto* const clipper = hasTri ? GeometryShaderFor(ctx, curVS, a_shaderTypeName) : nullptr;
-			const unsigned pieces = g_job.skip ? 0u : g_job.window.count;
-			if (g_job.skip) g_job.window.count = 0;
-			if (!clipper || !DoorClip::Upload(ctx, g_job.window, g_shaders.apertureBuffer)) {
-				if (g_job.skip) {
-					g_dropDraws = true;
-					EnsureContextHooks(DrawingContext());
-					++g_stats.drawsDropped;
-				} else {
-					++g_stats.drawsUncutNoGS;
-					if (g_uncutDiagSeen.size() < 12) {
-						const auto  gType = static_cast<int>(a_pass->geometry->type.get());
-						const auto  vsId = curVS ? curVS->id : 0u;
-						const char* reason = !hasTri ? "nonTri" : "noGS";
-						const auto  key = std::format("{}:{}:{}:{:X}", reason, a_shaderTypeName ? a_shaderTypeName : "?", gType, vsId);
-						if (g_uncutDiagSeen.insert(key).second) {
-							const char* gName = (a_pass->geometry->name.c_str() && *a_pass->geometry->name.c_str())
-							                        ? a_pass->geometry->name.c_str()
-							                        : "unnamed";
-							logger::info("[NativeMask] uncutNoGS diag: reason={} shader={} geoType={} vsId=0x{:X} geo='{}' r={:.1f}",
-								reason, a_shaderTypeName ? a_shaderTypeName : "?", gType, vsId, gName, a_pass->geometry->worldBound.radius);
-						}
+			const unsigned pieces = g_job.window.count;
+			bool uploaded = false;
+			if (clipper) {
+				// R79: Consecutive merged/host draws within a frame frequently share identical doorway clip
+				// uniforms; skip redundant Map(WRITE_DISCARD) + memcpy(416) + Unmap() uploads when unchanged.
+				const bool sameUniforms =
+					g_shaders.lastUniformsValid && g_shaders.apertureBuffer != nullptr &&
+					g_shaders.lastUniforms.count == pieces &&
+					(pieces == 0 ||
+					 std::memcmp(g_shaders.lastUniforms.regions.data(), g_job.window.regions.data(),
+						 sizeof(DoorClip::Region) * pieces) == 0);
+				if (sameUniforms) {
+					uploaded = true;
+				} else if (DoorClip::Upload(ctx, g_job.window, g_shaders.apertureBuffer)) {
+					g_shaders.lastUniforms.count = pieces;
+					if (pieces > 0) {
+						std::memcpy(g_shaders.lastUniforms.regions.data(), g_job.window.regions.data(),
+							sizeof(DoorClip::Region) * pieces);
 					}
-					g_bound.cut = false;
-					g_dropDraws = true;
-					EnsureContextHooks(DrawingContext());
+					g_shaders.lastUniformsValid = true;
+					uploaded = true;
+				} else {
+					g_shaders.lastUniformsValid = false;
 				}
+			}
+			if (!clipper || !uploaded) {
+				++g_stats.drawsUncutNoGS;
+				if (g_uncutDiagSeen.size() < 12) {
+					const auto  gType = static_cast<int>(a_pass->geometry->type.get());
+					const auto  vsId = curVS ? curVS->id : 0u;
+					const char* reason = !hasTri ? "nonTri" : "noGS";
+					const auto  key = std::format("{}:{}:{}:{:X}", reason, a_shaderTypeName ? a_shaderTypeName : "?", gType, vsId);
+					if (g_uncutDiagSeen.insert(key).second) {
+						const char* gName = (a_pass->geometry->name.c_str() && *a_pass->geometry->name.c_str())
+						                        ? a_pass->geometry->name.c_str()
+						                        : "unnamed";
+						logger::info("[NativeMask] uncutNoGS diag: reason={} shader={} geoType={} vsId=0x{:X} geo='{}' r={:.1f}",
+							reason, a_shaderTypeName ? a_shaderTypeName : "?", gType, vsId, gName, a_pass->geometry->worldBound.radius);
+					}
+				}
+				g_bound.cut = false;
+				g_dropDraws = true;
+				EnsureContextHooks(ctx);
 				return;
 			}
 			ctx->GSGetShader(&g_bound.prevGS, nullptr, nullptr);
@@ -4020,10 +4401,11 @@ namespace Portal::NativeRenderLite
 			ctx->GSSetShader(clipper, nullptr, 0);
 			ctx->GSSetConstantBuffers(0, 1, g_shaders.apertureBuffer.GetAddressOf());
 			g_bound.cut = true;
+			g_bound.anyBound = true;
 			++g_stats.drawsCut;
 			g_stats.piecesDrawn += pieces;
-			g_health.cut.fetch_add(1, std::memory_order_relaxed);
-			EvaluateClipHealth();
+			g_health.cut.store(g_health.cut.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+			MaybeEvaluateClipHealth();
 		}
 
 		SkyPass::Pipeline g_skyBackdrop;
@@ -4243,7 +4625,8 @@ namespace Portal::NativeRenderLite
 			RE::RENDER_TARGET      a_preFogSrcRT,
 			RE::RENDER_TARGET      a_dstRT) noexcept
 		{
-			if (!a_door.isExterior || !g_extLightFrame.valid) {
+			if (!a_door.isExterior || !g_extLightFrame.valid ||
+			    !g_lastMainCamDoorVisible.load(std::memory_order_relaxed)) {
 				return false;
 			}
 			auto* renderer = RE::BSGraphics::Renderer::GetSingleton();
@@ -4451,16 +4834,16 @@ namespace Portal::NativeRenderLite
 			cb.fogParams[3] = g_extLightFrame.fogMax;
 
 			D3D11_MAPPED_SUBRESOURCE mapped{};
-			const auto               orig = Originals(ctx);
-			const HRESULT            mapHr = orig.map
-			                                     ? orig.map(ctx, g_skyBackdrop.cb.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)
+			const auto*              orig = OriginalsPtr(ctx);
+			const HRESULT            mapHr = (orig && orig->map)
+			                                     ? orig->map(ctx, g_skyBackdrop.cb.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)
 			                                     : ctx->Map(g_skyBackdrop.cb.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped);
 			if (FAILED(mapHr) || !mapped.pData) {
 				return false;
 			}
 			std::memcpy(mapped.pData, &cb, sizeof(cb));
-			if (orig.unmap) {
-				orig.unmap(ctx, g_skyBackdrop.cb.Get(), 0);
+			if (orig && orig->unmap) {
+				orig->unmap(ctx, g_skyBackdrop.cb.Get(), 0);
 			} else {
 				ctx->Unmap(g_skyBackdrop.cb.Get(), 0);
 			}
@@ -4470,8 +4853,8 @@ namespace Portal::NativeRenderLite
 			g_skyBackdrop.Apply(ctx, vp, useAtmo);
 
 			// Call original Draw directly so our own g_dropDraws hook cannot ever suppress this pass.
-			if (orig.draw) {
-				orig.draw(ctx, 6, 0);
+			if (orig && orig->draw) {
+				orig->draw(ctx, 6, 0);
 			} else {
 				ctx->Draw(6, 0);
 			}
@@ -4550,14 +4933,13 @@ namespace Portal::NativeRenderLite
 				func(a_this, a_srcRT, a_dstRT);
 				SampleMotion(MotionProbe::Stage::composite);
 
-				if (g_inMenuThisFrame || !g_ready || !Config::Get().doorwaySkyBackdrop) {
+				if (g_inMenuThisFrame || !g_ready || !g_hasActiveDoor.load(std::memory_order_acquire) ||
+				    !Config::Get().doorwaySkyBackdrop) {
 					return;
 				}
-				std::optional<DoorwayMaskSpec> door;
-				{
-					std::scoped_lock lock(g_stateLock);
-					door = g_door;
-				}
+				std::optional<DoorwayMaskSpec> doorStorage;
+				std::uint64_t                  doorGen = 0;
+				const DoorwayMaskSpec*         door = ActiveRenderDoor(doorStorage, doorGen);
 				if (door && door->isExterior && a_srcRT != a_dstRT) {
 					if (DrawDoorwayAtmospherePass(*door, a_srcRT, a_dstRT)) {
 						g_atmosphereCompositedThisFrame = true;
@@ -4747,15 +5129,14 @@ namespace Portal::NativeRenderLite
 					return;
 				}
 
-				std::optional<DoorwayMaskSpec> door;
-				if (g_ready) {
-					std::scoped_lock lock(g_stateLock);
-					door = g_door;
-				}
+				std::optional<DoorwayMaskSpec> doorStorage;
+				std::uint64_t                  doorGen = 0;
+				const DoorwayMaskSpec*         door = g_ready ? ActiveRenderDoor(doorStorage, doorGen) : nullptr;
 				const bool canClip = door && door->isExterior && g_inInteriorThisFrame &&
 					g_extLightFrame.valid && InWorldPass() &&
-					Config::Get().nativeClipMask &&
-					!g_health.autoDisabled.load(std::memory_order_relaxed);
+					Config::g_fast.nativeClipMask.load(std::memory_order_relaxed) &&
+					!g_health.autoDisabled.load(std::memory_order_relaxed) &&
+					g_lastMainCamDoorVisible.load(std::memory_order_relaxed);
 				if (!canClip) {
 					func(a_shader, a_pass, a_flags);
 					g_dropDraws = true;
@@ -4763,15 +5144,15 @@ namespace Portal::NativeRenderLite
 					return;
 				}
 
-				WorldPlane planes[kPlanesPerPiece]{};
-				const bool planesOk = BuildDoorwayPlanes(*door, CurrentPosAdjust(), planes) && UpdateClipTransform(*door);
-				if (planesOk && SetPiece(g_job.window.regions[0], planes, kPlanesPerPiece)) {
+				if (EnsureFramePlanes(*door, doorGen) && g_framePlanes.clipValid) {
+					SetPieceFromCached(g_job.window.regions[0], -1);
 					g_job.window.count = 1;
 					g_job.active = true;
 				}
 
 				{
-					const ScopedExteriorLightingSwap extLightSwap(a_pass, Config::Get().exteriorLightingSwap);
+					const ScopedExteriorLightingSwap extLightSwap(a_pass,
+						Config::g_fast.exteriorLightingSwap.load(std::memory_order_relaxed));
 					func(a_shader, a_pass, a_flags);
 				}
 
@@ -4800,7 +5181,7 @@ namespace Portal::NativeRenderLite
 				}
 
 				++g_stats.precipDraws;
-				if (g_csLoaded && Config::Get().exteriorLightingSwap) {
+				if (g_csLoaded && Config::g_fast.exteriorLightingSwap.load(std::memory_order_relaxed)) {
 					// Particle.hlsl reads SharedData (VS/PS b5), FeatureData (VS/PS b6, with RainRefraction=0),
 					// IBL (t76/t77), and RainDrawData (b7, cleared so stale outdoor RainTestDepth never discards).
 					BindExtCSPass(ctx, *door, true, true, false, false, true, true);
@@ -4843,6 +5224,9 @@ namespace Portal::NativeRenderLite
 				g_cachedDSVMatchesMain = false;
 				g_cachedMainDSWidth = 0;
 				g_cachedMainDSHeight = 0;
+				g_omCache.dirty = true;
+				g_framePlanes.valid = false;
+				g_shaders.lastUniformsValid = false;
 				g_inMenuThisFrame = a_menuOpen;
 				g_capturedOutdoorCSThisFrame = false;
 				g_atmosphereCompositedThisFrame = false;
@@ -4850,9 +5234,13 @@ namespace Portal::NativeRenderLite
 				g_csFeatureDataCheckedThisFrame = false;
 				g_csPerShaderCheckedThisFrame = false;
 				g_b6StagingPolledThisFrame = false;
+				const RE::NiAVObject* player3D0 = nullptr;
+				const RE::NiAVObject* player3D1 = nullptr;
 				if (auto* player = RE::PlayerCharacter::GetSingleton()) {
 					auto* cell = player->GetParentCell();
 					g_inInteriorThisFrame = cell && cell->IsInteriorCell();
+					player3D0 = player->Get3D(false);
+					player3D1 = player->Get3D(true);
 				} else {
 					g_inInteriorThisFrame = false;
 				}
@@ -4871,10 +5259,12 @@ namespace Portal::NativeRenderLite
 
 				std::optional<DoorwayMaskSpec> door;
 				FrameClip::Alternative frame{};
+				std::uint64_t          doorGen = 0;
 				{
 					std::scoped_lock lock(g_stateLock);
 					door = g_door;
 					frame = g_frameProbe;
+					doorGen = g_doorGen.load(std::memory_order_relaxed);
 				}
 				if (door && door->isExterior) {
 					RefreshMergedExteriorFrame(*door);
@@ -4885,6 +5275,32 @@ namespace Portal::NativeRenderLite
 					g_extLightFrame.rainIntensity = 0.0f;
 				}
 				UpdateDoorwayPrecipitation(door, a_menuOpen);
+
+				struct RenderFrameScope
+				{
+					RenderFrameScope(const std::optional<DoorwayMaskSpec>& a_door, std::uint64_t a_gen,
+						const RE::NiAVObject* a_p0, const RE::NiAVObject* a_p1) noexcept
+					{
+						g_inRenderWorld = true;
+						g_renderFrameHasDoor = a_door.has_value();
+						if (a_door) {
+							g_renderFrameDoor = *a_door;
+						}
+						g_renderFrameDoorGen = a_gen;
+						g_renderPlayer3D[0] = a_p0;
+						g_renderPlayer3D[1] = a_p1;
+					}
+					~RenderFrameScope() noexcept
+					{
+						g_inRenderWorld = false;
+						g_renderFrameHasDoor = false;
+						g_renderFrameDoor = {};
+						g_renderFrameDoorGen = 0;
+						g_renderPlayer3D[0] = nullptr;
+						g_renderPlayer3D[1] = nullptr;
+						g_omCache.dirty = true;
+					}
+				} frameScope(door, doorGen, player3D0, player3D1);
 
 				const auto worldKey = InteriorActors::frames.BeginWorld();
 				const bool traceView = !a_menuOpen && !g_viewProbe.active;
@@ -4919,13 +5335,53 @@ namespace Portal::NativeRenderLite
 				g_job.skip = false;
 				g_job.window.count = 0;
 
-				std::optional<DoorwayMaskSpec> door;
-				if (g_ready && a_pass && a_pass->geometry) {
-					std::scoped_lock lock(g_stateLock);
-					door = g_door;
+				std::optional<DoorwayMaskSpec> doorStorage;
+				std::uint64_t                  doorGen = 0;
+				const DoorwayMaskSpec*         door = (g_ready && a_pass && a_pass->geometry)
+				                                          ? ActiveRenderDoor(doorStorage, doorGen)
+				                                          : nullptr;
+
+				// R79 Fast-exit when no doorway is open: zero mutex locks, zero 240B copies, zero COM queries.
+				if (!door) [[likely]] {
+					if (g_probeViewportBudget && !g_hasWorldViewportThisFrame && a_pass && a_pass->geometry) [[unlikely]] {
+						--g_probeViewportBudget;
+						if (CurrentDepthStencil() == RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN) ObserveMainViewport();
+					}
+					const bool distant = a_pass && GateDistance::Contains(a_pass->geometry);
+					{
+						const ScopedLightSanitizer lightSanitizer(a_pass, kShaderDirNames[Shader]);
+						func(a_shader, a_pass, a_flags);
+					}
+					if (distant && !g_bound.cut && !g_dropDraws) [[unlikely]] {
+						g_dropDraws = true;
+						EnsureContextHooks(DrawingContext());
+					}
+					if (a_pass && a_pass->geometry && GatePreview::trace.Active() && InteriorActors::frames.Post()) [[unlikely]] {
+						using namespace GatePreview;
+						const auto sample = trace.Find(reinterpret_cast<std::uintptr_t>(a_pass->geometry));
+						if (sample) {
+							std::uint32_t flags = Setup;
+							if (InWorldPass()) {
+								flags |= Main;
+								if (g_dropDraws) flags |= Dropped;
+								else g_previewDraw = sample;
+							}
+							trace.Mark(sample, flags);
+							InteriorActors::frames.Mark(sample, flags);
+						}
+					}
+					if constexpr (Shader == 0) {
+						if (!g_capturedOutdoorCSThisFrame && g_ready && g_csLoaded && !g_inMenuThisFrame &&
+						    !g_inInteriorThisFrame && InWorldPass() && IsMainTargetBoundOnContext(true)) [[unlikely]] {
+							g_capturedOutdoorCSThisFrame = true;
+							CaptureOutdoorCSResources(DrawingContext());
+						}
+					}
+					return;
 				}
-				const bool inWorld = door && door->mergedRoot && InWorldPass();
-				if (inWorld && !g_hasWorldViewportThisFrame && IsMainTargetBoundOnContext(true)) {
+
+				const bool inWorld = door->mergedRoot != nullptr && InWorldPass();
+				if (inWorld && !g_hasWorldViewportThisFrame && IsMainTargetBoundOnContext(true)) [[unlikely]] {
 					if (auto* ctx = DrawingContext()) {
 						UINT           n = 1;
 						D3D11_VIEWPORT vp{};
@@ -4936,22 +5392,26 @@ namespace Portal::NativeRenderLite
 						}
 					}
 				}
-				if (g_probeViewportBudget && !g_hasWorldViewportThisFrame && a_pass && a_pass->geometry) {
+				if (g_probeViewportBudget && !g_hasWorldViewportThisFrame) [[unlikely]] {
 					--g_probeViewportBudget;
 					if (CurrentDepthStencil() == RE::RENDER_TARGETS_DEPTHSTENCIL::kMAIN) ObserveMainViewport();
 				}
-				const bool hasMask = inWorld && Config::Get().nativeClipMask &&
+
+				const bool hasMask = inWorld && Config::g_fast.nativeClipMask.load(std::memory_order_relaxed) &&
 				                     !g_health.autoDisabled.load(std::memory_order_relaxed);
-				const bool distant = a_pass && GateDistance::Contains(a_pass->geometry);
+				const bool distant = GateDistance::Contains(a_pass->geometry);
+				const bool needGeoClass = hasMask || ((Shader == 0 || Shader == 2) && inWorld && door->isExterior &&
+				                                      Config::g_fast.exteriorLightingSwap.load(std::memory_order_relaxed) &&
+				                                      g_extLightFrame.valid);
+				const GeoClass geoClass = needGeoClass ? ClassifyGeometry(a_pass->geometry, door->mergedRoot) : GeoClass{};
 				if (hasMask) {
-					PlanMerged(a_pass, distant);
+					PlanMerged(a_pass, *door, doorGen, geoClass, distant);
 				}
 
 				const ScopedLightSanitizer lightSanitizer(a_pass, kShaderDirNames[Shader]);
-				const bool wantExtLightSwap = (Shader == 0 || Shader == 2) && inWorld && door->isExterior &&
-				                              Config::Get().exteriorLightingSwap &&
-				                              g_extLightFrame.valid &&
-				                              IsMergedShape(a_pass->geometry, door->mergedRoot);
+				const bool wantExtLightSwap = !g_job.skip && (Shader == 0 || Shader == 2) && inWorld && door->isExterior &&
+				                              Config::g_fast.exteriorLightingSwap.load(std::memory_order_relaxed) &&
+				                              g_extLightFrame.valid && geoClass.isMerged;
 				{
 					const ScopedExteriorLightingSwap extLightSwap(a_pass, wantExtLightSwap);
 					func(a_shader, a_pass, a_flags);
@@ -4959,21 +5419,19 @@ namespace Portal::NativeRenderLite
 
 				if (g_job.active) {
 					BindPass(a_pass, kShaderDirNames[Shader]);
-					if (g_viewProbe.active) {
+					if (g_viewProbe.active) [[unlikely]] {
 						g_viewProbe.pass.Bound(g_viewProbe.total, g_job.skip, g_bound.cut && !g_dropDraws);
 					}
 				}
-				if (distant && !g_bound.cut && !g_dropDraws) {
+				if (distant && !g_bound.cut && !g_dropDraws) [[unlikely]] {
 					g_dropDraws = true;
 					EnsureContextHooks(DrawingContext());
 				}
-				if (a_pass && a_pass->geometry && GatePreview::trace.Active() && (door || InteriorActors::frames.Post())) {
+				if (GatePreview::trace.Active()) [[unlikely]] {
 					using namespace GatePreview;
 					const auto sample = trace.Find(reinterpret_cast<std::uintptr_t>(a_pass->geometry));
 					if (sample) {
 						std::uint32_t flags = Setup;
-						// No doorway after arrival. Filter only the tracked geometry and
-						// leave clipping, bindings and the original pass decisions alone.
 						if (inWorld || (InteriorActors::frames.Post() && InWorldPass())) {
 							flags |= Main;
 							if (g_dropDraws) flags |= Dropped;
@@ -4989,8 +5447,8 @@ namespace Portal::NativeRenderLite
 					}
 				}
 				if constexpr (Shader == 0) {
-					if (g_ready && g_csLoaded && !g_inMenuThisFrame && !g_inInteriorThisFrame &&
-					    !g_capturedOutdoorCSThisFrame && InWorldPass() && IsMainTargetBoundOnContext(true)) {
+					if (!g_capturedOutdoorCSThisFrame && g_csLoaded && !g_inMenuThisFrame && !g_inInteriorThisFrame &&
+					    InWorldPass() && IsMainTargetBoundOnContext(true)) [[unlikely]] {
 						g_capturedOutdoorCSThisFrame = true;
 						CaptureOutdoorCSResources(DrawingContext());
 					}
@@ -5015,14 +5473,15 @@ namespace Portal::NativeRenderLite
 			static void Thunk(RE::BSShader* a_shader, RE::BSRenderPass* a_pass, std::uint32_t a_flags)
 			{
 				UnbindPass();
-				std::optional<DoorwayMaskSpec> door;
-				if (g_ready && a_pass) {
-					std::scoped_lock lock(g_stateLock);
-					door = g_door;
+				if (!g_ready || !a_pass || !g_extLightFrame.valid ||
+				    !Config::g_fast.exteriorLightingSwap.load(std::memory_order_relaxed)) [[likely]] {
+					func(a_shader, a_pass, a_flags);
+					return;
 				}
-				const bool inWorld = door && door->isExterior && door->mergedRoot &&
-				                     g_extLightFrame.valid && Config::Get().exteriorLightingSwap &&
-				                     InWorldPass();
+				std::optional<DoorwayMaskSpec> doorStorage;
+				std::uint64_t                  doorGen = 0;
+				const DoorwayMaskSpec*         door = ActiveRenderDoor(doorStorage, doorGen);
+				const bool inWorld = door && door->isExterior && door->mergedRoot && InWorldPass();
 				bool apply = false;
 				if constexpr (Kind == 0) {
 					// BSSkyShader: apply to the open-doorway sky dome, relit clouds, and procedural sun.
@@ -5204,6 +5663,136 @@ namespace Portal::NativeRenderLite
 		return InteriorActors::ApertureOverlap(limits, bound.radius);
 	}
 
+	std::uint64_t DoorGeneration() noexcept
+	{
+		return g_doorGen.load(std::memory_order_acquire);
+	}
+
+	std::uint32_t MainCullSeq() noexcept
+	{
+		return g_mainCullSeq.load(std::memory_order_acquire);
+	}
+
+	CullFrame BeginCullFrame(const RE::NiAVObject* root, const RE::BSCullingProcess* process) noexcept
+	{
+		CullFrame out{};
+		if (!root || !process || !process->camera || process->camera != RE::Main::WorldRootCamera()) {
+			return out;
+		}
+		if (!g_ready || !g_renderWorldHooked || !Config::Get().nativeClipMask ||
+		    g_health.autoDisabled.load(std::memory_order_acquire)) {
+			return out;
+		}
+		DoorwayMaskSpec door{};
+		{
+			std::scoped_lock guard(g_stateLock);
+			if (!g_door || g_door->mergedRoot != root) {
+				return out;
+			}
+			door = *g_door;
+		}
+		out.mergedRoot = door.mergedRoot;
+		out.distantRoot = door.distantRoot;
+		out.active = true;
+
+		const auto* cam = process->camera;
+		const auto& cr = cam->world.rotate;
+		RE::NiPoint3 cf{ cr.entry[0][0], cr.entry[1][0], cr.entry[2][0] };
+		const float  cfSq = cf.SqrLength();
+		if (cfSq <= 1e-4f || !std::isfinite(cfSq)) {
+			return out;
+		}
+		cf.Unitize();
+
+		const DoorwayCull::Vec3 eye{ cam->world.translate.x, cam->world.translate.y, cam->world.translate.z };
+		const DoorwayCull::Vec3 fwd{ cf.x, cf.y, cf.z };
+		const DoorwayCull::Aperture ap{
+			{ door.center.x, door.center.y, door.center.z },
+			{ door.inward.x, door.inward.y, door.inward.z },
+			{ door.right.x, door.right.y, door.right.z },
+			{ door.up.x, door.up.y, door.up.z },
+			door.halfWidth,
+			door.halfHeight
+		};
+		if (!ap.Valid()) {
+			return out;
+		}
+
+		std::array<DoorwayCull::RawNiPlane, 6> raw{};
+		for (int i = 0; i < 6; ++i) {
+			const auto& np = process->planes.cullingPlanes[i];
+			raw[i] = { np.normal.x, np.normal.y, np.normal.z, np.constant };
+		}
+		// Always read all 6 world-space frustum planes (0x3F) rather than process->planes.activePlanes,
+		// because NetImmerse dynamically clears activePlanes bits when parent bounding spheres pass
+		// individual planes during scene-graph recursion.
+		const auto& fr = cam->GetRuntimeData2().viewFrustum;
+		const auto  frustum = DoorwayCull::CameraFrustum::BuildAndVerify(
+			raw, 0x3Fu, eye, fwd, fr.fNear, fr.fFar, fr.bOrtho);
+
+		out.doorVisible = DoorwayCull::ApertureInCameraFrustum(frustum, ap, eye);
+		g_lastMainCamDoorVisible.store(out.doorVisible, std::memory_order_relaxed);
+		if (out.doorVisible) {
+			out.subFrustumValid = DoorwayCull::BuildConservativeDoorwayPlanes(ap, eye, out.planes);
+		}
+		PublishMainCull(out);
+
+		if (Config::Get().verboseLog) {
+			const auto curGen = g_doorGen.load(std::memory_order_relaxed);
+			auto       prevGen = g_cullInitLoggedGen.load(std::memory_order_relaxed);
+			if (prevGen != curGen && g_cullInitLoggedGen.compare_exchange_strong(prevGen, curGen, std::memory_order_relaxed)) {
+				const double eyeDist = DoorwayCull::Dot(eye - ap.center, ap.inward);
+				logger::info(
+					"[NativeMask] cullInit gen={} verified={} rawActive=0x{:X} keptMask=0x{:X} eyeDist={:.1f} doorVis={} subValid={} near={:.1f} far={:.0f} ortho={}",
+					curGen, frustum.verified, process->planes.activePlanes.underlying(), frustum.activeMask,
+					eyeDist, out.doorVisible, out.subFrustumValid, fr.fNear, fr.fFar, fr.bOrtho);
+				if (!frustum.verified) {
+					logger::info(
+						"[NativeMask] cullInit rawPlanes p0=({:.3f},{:.3f},{:.3f},{:.1f}) p2=({:.3f},{:.3f},{:.3f},{:.1f}) eye=({:.1f},{:.1f},{:.1f}) fwd=({:.3f},{:.3f},{:.3f})",
+						raw[0].nx, raw[0].ny, raw[0].nz, raw[0].constant,
+						raw[2].nx, raw[2].ny, raw[2].nz, raw[2].constant,
+						eye.x, eye.y, eye.z, fwd.x, fwd.y, fwd.z);
+				}
+			}
+		}
+		return out;
+	}
+
+	CullFrame LastMainCull(const RE::NiAVObject* root) noexcept
+	{
+		CullFrame out{};
+		if (!root) {
+			return out;
+		}
+		const auto s1 = g_mainCullSeq.load(std::memory_order_acquire);
+		if ((s1 & 1u) != 0u) {
+			return out;
+		}
+		const CullFrame snap = g_lastMainCull;
+		std::atomic_thread_fence(std::memory_order_acquire);
+		if (g_mainCullSeq.load(std::memory_order_relaxed) != s1) {
+			return out;
+		}
+		if (!snap.active || snap.mergedRoot != root) {
+			return out;
+		}
+		return snap;
+	}
+
+	void RecordEarlyCull(bool wholeDoorway) noexcept
+	{
+		if (Config::g_fast.verboseLog.load(std::memory_order_relaxed)) {
+			if (wholeDoorway) {
+				g_earlyCulledDoor.fetch_add(1, std::memory_order_relaxed);
+			} else {
+				g_earlyCulledNodes.fetch_add(1, std::memory_order_relaxed);
+			}
+		}
+		if (Config::g_fast.autoFallbackClipMask.load(std::memory_order_relaxed)) {
+			g_health.leftOut.fetch_add(1, std::memory_order_relaxed);
+		}
+	}
+
 	void SetDoor(const DoorwayMaskSpec& a_spec, const FrameClip::Alternative& probe)
 	{
 		{
@@ -5211,7 +5800,11 @@ namespace Portal::NativeRenderLite
 			g_door = a_spec;
 			g_frameProbe = probe;
 			GateDistance::SetMask(a_spec.mergedRoot, g_door->distantRoot, g_door->distantPoint, g_door->distantNormal);
+			g_hasActiveDoor.store(true, std::memory_order_release);
+			g_doorGen.fetch_add(1, std::memory_order_release);
 		}
+		g_lastMainCamDoorVisible.store(true, std::memory_order_relaxed);
+		PublishMainCull(CullFrame{});
 		// F5: a health verdict belongs to one doorway, not to the whole session.
 		g_health.autoDisabled.store(false, std::memory_order_relaxed);
 		g_resetClipTransform.store(true, std::memory_order_release);
@@ -5226,7 +5819,11 @@ namespace Portal::NativeRenderLite
 			std::scoped_lock lock(g_stateLock);
 			g_door.reset();
 			g_frameProbe = {};
+			g_hasActiveDoor.store(false, std::memory_order_release);
+			g_doorGen.fetch_add(1, std::memory_order_release);
 		}
+		g_lastMainCamDoorVisible.store(true, std::memory_order_relaxed);
+		PublishMainCull(CullFrame{});
 		g_invalidateDoorCache.store(true, std::memory_order_release);
 		ResetClipHealthWindow();
 	}
@@ -5288,14 +5885,20 @@ namespace Portal::NativeRenderLite
 				std::shared_lock lock(g_reflectedFeatureLock);
 				rdefCount = g_reflectedFeatureLayouts.size();
 			}
-			logger::info("[NativeMask] stats cut={} pieces={} leftOut={} whole={} uncut={} uncutNoGS={} dropped={} gsCompiled={} gsFail={} vsSeen={} autoFallback={} vsCap={} vsVso={} vsRaw={} vsSkip={} captured={} badLights={} extLightSwaps={} csB5Swaps={} csB6Swaps={} csIBLSwaps={} csWetSwaps={} csSnowSwaps={} snowRescues={} csSkySwaps={} precipDraws={} rdefLayouts={} atmoComp={} skyBackdrops={}",
+			const auto earlyDoor = g_earlyCulledDoor.exchange(0, std::memory_order_relaxed);
+			const auto earlyNodes = g_earlyCulledNodes.exchange(0, std::memory_order_relaxed);
+			logger::info("[NativeMask] stats cut={} pieces={} leftOut={} whole={} uncut={} uncutNoGS={} dropped={} skipDrop={} earlyDoor={} earlyNode={} gsCompiled={} gsFail={} vsSeen={} autoFallback={} vsCap={} vsVso={} vsRaw={} vsSkip={} captured={} badLights={} extLightSwaps={} csB5Swaps={} csB6Swaps={} csIBLSwaps={} csWetSwaps={} csSnowSwaps={} snowRescues={} csSkySwaps={} precipDraws={} rdefLayouts={} atmoComp={} skyBackdrops={}",
 				g_stats.drawsCut, g_stats.piecesDrawn, g_stats.passesLeftOut, g_stats.passesWhole,
-				g_stats.drawsUncut, g_stats.drawsUncutNoGS, g_stats.drawsDropped, g_stats.gsCompiled, g_stats.gsFailed, g_shaders.byBoundVS.size(),
+				g_stats.drawsUncut, g_stats.drawsUncutNoGS, g_stats.drawsDropped, g_stats.skipDrawsDropped, earlyDoor, earlyNodes,
+				g_stats.gsCompiled, g_stats.gsFailed, g_shaders.byBoundVS.size(),
 				g_health.autoDisabled.load(std::memory_order_relaxed),
 				g_stats.vsCaptured, g_stats.vsDiskFallback, g_stats.vsRawFallback, g_stats.vsMismatchSkipped, capturedCount,
 				g_stats.badLightsSanitized, g_stats.extLightSwaps, g_stats.csSharedSwaps, g_stats.csFeatureSwaps,
 				g_stats.csIBLSwaps, g_stats.csWetnessSwaps, g_stats.csSnowSwaps, g_stats.csSnowFlagRescues, g_stats.csSkySwaps,
 				g_stats.precipDraws, rdefCount, g_stats.atmoCompositesDrawn, g_stats.skyBackdropsDrawn);
+		} else {
+			g_earlyCulledDoor.store(0, std::memory_order_relaxed);
+			g_earlyCulledNodes.store(0, std::memory_order_relaxed);
 		}
 		g_stats.passesCut = 0;
 		g_stats.passesLeftOut = 0;
@@ -5305,6 +5908,7 @@ namespace Portal::NativeRenderLite
 		g_stats.drawsUncut = 0;
 		g_stats.drawsUncutNoGS = 0;
 		g_stats.drawsDropped = 0;
+		g_stats.skipDrawsDropped = 0;
 		g_stats.vsCaptured = 0;
 		g_stats.vsDiskFallback = 0;
 		g_stats.vsRawFallback = 0;

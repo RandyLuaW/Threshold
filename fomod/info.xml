@@ -2,7 +2,7 @@
 <fomod>
   <Name>Threshold</Name>
   <Author>RandyLua</Author>
-  <Version>1.0.3</Version>
-  <Description>Live clipped doorways and background cell preloading for Skyrim SE 1.5.97, AE 1.6.x (experimental, unverified), and AE 1.7.x (experimental, unverified). Release 1.0.3 adds universal outdoor weather/DIAL VMAD decoding, automatic DXBC RDEF discovery for Community Shaders / Open Shaders FeatureData (wetness/IBL/fog/snow), doorway-clipped native rain/snow precipitation (SE 1.5.97), and fixes a multi-door same-destination physics bug where opening a second door to an already-preloaded exterior/interior cell tore down restored floor collision. Ships with the streamlined 47-key Threshold.ini (all diagnostics off by default: bVerboseLog=0, bGpuMotionProbe=0) and retains all AE 1.6.x / 1.7.x adaptations. Requires LoadingFlow 1.4.0+ (Companion API v1).</Description>
+  <Version>1.0.4</Version>
+  <Description>Live clipped doorways and background cell preloading for Skyrim SE 1.5.97, AE 1.6.x (experimental, unverified), and AE 1.7.x (experimental, unverified). Release 1.0.4 adds major main-thread frame-time optimization (cutting Threshold.dll main-thread work from 3.59 ms to 0.42 ms in SE 1.5.97 field tests via pointer-only scene filtering, cached main-target D3D11 hooks, per-frame doorway plane/clip caching, and lock-free fast flags), three-layer doorway and non-main-camera shadow frustum culling, and bidirectional NPC live-doorway traversal (bNpcDoorTravel=1, SE 1.5.97 only). Ships with the streamlined 48-key Threshold.ini (all diagnostics off by default: bVerboseLog=0, bGpuMotionProbe=0) and retains all AE 1.6.x / 1.7.x adaptations. Requires LoadingFlow 1.4.0+ (Companion API v1).</Description>
   <Website>https://github.com/RandyLuaW/Threshold</Website>
 </fomod>

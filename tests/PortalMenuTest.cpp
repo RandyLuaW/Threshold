@@ -89,8 +89,8 @@ namespace Portal::Menu
 		auto original = GetBytes(path);
 		Config::Load();
 		const auto active = Config::Get();
-		Check(active.openShaders227 && active.dialWeatherPreview && active.previewPhysics && active.skipVerticalDoors,
-		      "packaged defaults enable unified preview physics, weather, lighting and vertical door skip");
+		Check(active.openShaders227 && active.dialWeatherPreview && active.previewPhysics && active.npcDoorTravel && active.skipVerticalDoors,
+		      "packaged defaults enable unified preview physics, npc door travel, weather, lighting and vertical door skip");
 		Check(!active.verboseLog && !active.gpuMotionProbe, "quiet defaults");
 		Check(active.worldMotionFallback && active.sparseMotionTraversal && active.recoverColdStatics &&
 		      active.recoverBorrowedModels && active.recoverColdTrees && active.exteriorSwitchDebounce &&
@@ -99,14 +99,14 @@ namespace Portal::Menu
 		{
 			Config::Settings minimal{};
 			std::istringstream minimalIni("[General]\nbEnabled=1\n");
-			Check(Config::Parse(minimalIni, minimal) && minimal.previewPhysics && minimal.openShaders227 &&
+			Check(Config::Parse(minimalIni, minimal) && minimal.previewPhysics && minimal.npcDoorTravel && minimal.openShaders227 &&
 			      minimal.dialWeatherPreview && minimal.skipVerticalDoors && !minimal.verboseLog && !minimal.gpuMotionProbe,
 			      "minimal INI inherits clean defaults");
 			Config::Settings optOut{};
 			std::istringstream disabled("[General]\nbOpenShaders227=0\nbDialWeatherPreview=0\nbVerboseLog=1\n"
-			                            "[PreAttach]\nbSkipVerticalDoors=0\n[PortalM2]\nbPreviewPhysics=0\n");
+			                            "[PreAttach]\nbSkipVerticalDoors=0\n[PortalM2]\nbPreviewPhysics=0\nbNpcDoorTravel=0\n");
 			Check(Config::Parse(disabled, optOut) && !optOut.openShaders227 && !optOut.dialWeatherPreview &&
-			      optOut.verboseLog && !optOut.skipVerticalDoors && !optOut.previewPhysics,
+			      optOut.verboseLog && !optOut.skipVerticalDoors && !optOut.previewPhysics && !optOut.npcDoorTravel,
 			      "kept switches can each be disabled independently");
 			Config::Settings legacyIgnored{};
 			std::istringstream legacyKeys("[General]\nbInnGrounding=1\nbTraceInnGrounding=1\nbTraceFrameClip=1\n"
@@ -161,7 +161,7 @@ namespace Portal::Menu
 		queued();
 		Check(Update(idle) && !state.Dirty() && Config::Get().gpuMotionProbe, "reload");
 		Check(Config::Get().openShaders227 && Config::Get().dialWeatherPreview && Config::Get().previewPhysics &&
-		      Config::Get().skipVerticalDoors && !Config::Get().verboseLog,
+		      Config::Get().npcDoorTravel && Config::Get().skipVerticalDoors && !Config::Get().verboseLog,
 		      "menu save and reload preserve unified settings");
 		const auto old = labels;
 		fs::copy_file(zh, "Data/SKSE/Plugins/Threshold_Lang.ini");
@@ -197,8 +197,13 @@ namespace Portal::Menu
 		Check(limited.seconds==.05f && limited.exterior==4000.f && limited.interior==350.f,"input limits");
 		Settings a{}, b{};
 		a.verboseLog=a.gpuMotionProbe=false;
+		a.roomCullBypass=a.nativeClipMask=a.exteriorLightingSwap=a.autoFallbackClipMask=false;
 		b.verboseLog=b.gpuMotionProbe=true;
+		b.roomCullBypass=b.nativeClipMask=b.exteriorLightingSwap=b.autoFallbackClipMask=true;
 		Config::Publish(a);
+		Check(!Config::g_fast.verboseLog.load() && !Config::g_fast.roomCullBypass.load() &&
+		      !Config::g_fast.nativeClipMask.load() && !Config::g_fast.exteriorLightingSwap.load() &&
+		      !Config::g_fast.autoFallbackClipMask.load(), "fast flags off");
 		std::atomic<bool> consistent{true};
 		std::thread reader([&]{
 			for (int i=0;i<60000;++i) {
@@ -209,6 +214,10 @@ namespace Portal::Menu
 		for (int i=0;i<8000;++i) Config::Publish(i%2 ? a : b);
 		reader.join();
 		Check(consistent, "torn snapshot");
+		Config::Publish(b);
+		Check(Config::g_fast.verboseLog.load() && Config::g_fast.roomCullBypass.load() &&
+		      Config::g_fast.nativeClipMask.load() && Config::g_fast.exteriorLightingSwap.load() &&
+		      Config::g_fast.autoFallbackClipMask.load(), "fast flags on");
 		std::cout << "PASS PortalMenu " << checks << " checks including " << labels.size()
 		          << " translated labels, disk round-trip, state transitions and concurrent reads\n";
 	}
